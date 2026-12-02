@@ -1,5 +1,6 @@
 import { test, expect, chromium, type BrowserContext, type Page, type Worker } from '@playwright/test'
 import { strFromU8, unzipSync } from 'fflate'
+import { PDFDocument } from 'pdf-lib'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -146,5 +147,43 @@ test.describe.serial('Peekaboo panel', () => {
     await expect(panel.getByTestId('history')).toBeVisible()
     await expect(panel.getByRole('heading', { name: /card was declined/i })).toBeVisible()
     await panel.screenshot({ path: path.join(artifactDir, 'peekaboo_history.png'), fullPage: true })
+  })
+
+  test('keeps long console messages whole', async () => {
+    const long = 'L'.repeat(1500)
+    await demo.evaluate((message) => console.error(message), long)
+    await expect.poll(async () => demo.locator('#peekaboo-buffer').textContent()).toContain(long)
+  })
+
+  test('a typed password never appears in any exported file', async () => {
+    const secret = 'hunter2-never-export-me'
+    await panel.reload()
+    await demo.locator('#cvc').fill(secret)
+    await demo.locator('#cvc').blur()
+    await demo.getByRole('button', { name: 'Try payment again' }).click()
+    await expect.poll(async () => panel.getByTestId('steps').inputValue()).toContain('Try payment again')
+    const download = panel.waitForEvent('download')
+    await panel.getByRole('button', { name: 'Download ZIP' }).click()
+    const zipPath = path.join(profile, 'secret.zip')
+    await (await download).saveAs(zipPath)
+    const packed = unzipSync(fs.readFileSync(zipPath))
+    for (const [name, bytes] of Object.entries(packed)) {
+      expect(Buffer.from(bytes).toString('utf8'), name).not.toContain(secret)
+    }
+    await expect.poll(async () => panel.getByTestId('markdown-preview').textContent()).not.toContain(secret)
+  })
+
+  test('PDF embeds a Unicode font for Hindi text', async () => {
+    await panel.reload()
+    await panel.getByTestId('title').fill('भुगतान विफल हुआ')
+    const download = panel.waitForEvent('download')
+    await panel.getByRole('button', { name: 'Export PDF' }).click()
+    const pdfPath = path.join(profile, 'hindi.pdf')
+    await (await download).saveAs(pdfPath)
+    const bytes = fs.readFileSync(pdfPath)
+    expect(bytes.subarray(0, 5).toString()).toBe('%PDF-')
+    const doc = await PDFDocument.load(bytes)
+    const objects = doc.context.enumerateIndirectObjects().map(([, object]) => String(object))
+    expect(objects.some((text) => /NotoSans/.test(text))).toBe(true)
   })
 })
