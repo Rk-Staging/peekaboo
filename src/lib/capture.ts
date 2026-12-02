@@ -1,6 +1,6 @@
 import type { PageMetrics } from '../shared/types'
 
-const MAX_SLICES = 12
+const MAX_SLICES = 40
 const MAX_CANVAS_HEIGHT = 16384
 
 async function send<T>(tabId: number, message: unknown): Promise<T> {
@@ -15,7 +15,7 @@ async function grab(windowId: number): Promise<string> {
       if (dataUrl) return dataUrl
     } catch (error) {
       last = error
-      await wait(120)
+      await wait(500)
     }
   }
   const message = last instanceof Error ? last.message : 'Chrome did not return a screenshot'
@@ -49,7 +49,7 @@ export async function captureFullPage(
         y: positions[index],
         hideFixed: index > 0,
       })
-      await wait(120)
+      await wait(250)
       slices.push({ y: positions[index], dataUrl: await grab(tab.windowId) })
     }
   } finally {
@@ -83,16 +83,18 @@ async function stitch(slices: { y: number; dataUrl: string }[], metrics: PageMet
   const images = await Promise.all(slices.map((slice) => load(slice.dataUrl)))
   const first = images[0]
   const scale = first.naturalHeight / Math.max(1, metrics.viewportHeight)
-  const cssHeight = Math.min(metrics.scrollHeight, Math.floor(MAX_CANVAS_HEIGHT / Math.max(scale, 0.1)))
+  // Very tall pages are scaled down to fit the canvas limit instead of being cut off.
+  const total = Math.max(1, Math.round(metrics.scrollHeight * scale))
+  const fit = Math.min(1, MAX_CANVAS_HEIGHT / total)
   const canvas = document.createElement('canvas')
-  canvas.width = first.naturalWidth
-  canvas.height = Math.max(1, Math.min(MAX_CANVAS_HEIGHT, Math.round(cssHeight * scale)))
+  canvas.width = Math.max(1, Math.round(first.naturalWidth * fit))
+  canvas.height = Math.max(1, Math.round(total * fit))
   const ctx = canvas.getContext('2d')
   if (!ctx) throw new Error('Could not stitch the full-page screenshot')
   images.forEach((image, index) => {
-    const y = Math.round(slices[index].y * scale)
+    const y = Math.round(slices[index].y * scale * fit)
     if (y >= canvas.height) return
-    ctx.drawImage(image, 0, y)
+    ctx.drawImage(image, 0, y, Math.round(image.naturalWidth * fit), Math.round(image.naturalHeight * fit))
   })
   const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png'))
   if (!blob) throw new Error('Could not export the full-page screenshot')

@@ -28,19 +28,20 @@ function installPeekabooHook(): void {
 
   const state: HookState = { console: [], network: [], nav: [] }
   const MAX = 200
+  const MAX_MESSAGE = 4000
   let lastUrl = redactUrl(location.href)
 
   function serialize(value: unknown): string {
-    if (value instanceof Error) return `${value.name}: ${value.message}`.slice(0, 400)
-    if (typeof value === 'string') return value.slice(0, 400)
+    if (value instanceof Error) return `${value.name}: ${value.message}`.slice(0, MAX_MESSAGE)
+    if (typeof value === 'string') return value.slice(0, MAX_MESSAGE)
     if (typeof value === 'number' || typeof value === 'boolean' || value == null) return String(value)
     try {
       const json = JSON.stringify(value)
-      if (typeof json === 'string') return json.slice(0, 400)
+      if (typeof json === 'string') return json.slice(0, MAX_MESSAGE)
     } catch {
       /* circular */
     }
-    return String(value).slice(0, 400)
+    return String(value).slice(0, MAX_MESSAGE)
   }
 
   function redactUrl(raw: string): string {
@@ -80,7 +81,7 @@ function installPeekabooHook(): void {
   }
 
   function pushConsole(level: Level, message: string): void {
-    state.console.push({ level, message: message.slice(0, 600), at: Date.now() })
+    state.console.push({ level, message: message.slice(0, MAX_MESSAGE), at: Date.now() })
     if (state.console.length > MAX) state.console.splice(0, state.console.length - MAX)
     emit('console', state.console[state.console.length - 1])
     flushDom()
