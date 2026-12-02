@@ -1,5 +1,4 @@
 import { PDFDocument, StandardFonts, rgb, type PDFFont, type PDFPage, type PDFImage } from 'pdf-lib'
-import fontkit from '@pdf-lib/fontkit'
 import devanagariUrl from '@fontsource/noto-sans-devanagari/files/noto-sans-devanagari-devanagari-400-normal.woff?url'
 import type { ReportInput } from '../shared/types'
 import { severityLabel } from '../shared/format'
@@ -94,6 +93,8 @@ export async function buildPdf(
   doc.setCreator('Peekaboo')
   let deva: PDFFont | null = null
   if (DEVA.test(JSON.stringify(input))) {
+    // Loaded only for reports with Devanagari text, so other exports stay light.
+    const { default: fontkit } = await import('@pdf-lib/fontkit')
     doc.registerFontkit(fontkit)
     const bytes = await fetch(devanagariUrl).then((response) => response.arrayBuffer())
     deva = await doc.embedFont(bytes, { subset: true })
