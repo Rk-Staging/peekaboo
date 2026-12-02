@@ -56,7 +56,7 @@ Playwright launches Chromium with the built extension, opens the demo page, and 
 
 ## Permissions
 
-Peekaboo asks for host access on `http` and `https` pages because the hook has to run at document start on the site you are testing. Data from that hook is not sent off the device. The other permissions are `sidePanel`, `activeTab`, `scripting`, `tabCapture`, `storage`, and `unlimitedStorage` (local screenshots and short videos). Each one is explained in [PRIVACY.md](PRIVACY.md).
+Peekaboo asks for host access on `http` and `https` pages because the hook has to run at document start on the site you are testing. Data from that hook is not sent off the device. The other permissions are `sidePanel`, `activeTab`, `scripting`, `tabCapture`, `storage`, and `unlimitedStorage` (local screenshots and short videos). Each one is explained in [PRIVACY.md](PRIVACY.md). Peekaboo also lists `<all_urls>` as an **optional** permission. It is not granted at install. Chrome asks for it only when you take a screenshot of a tab where you did not click the Peekaboo icon, and you can say no.
 
 ## Roadmap
 

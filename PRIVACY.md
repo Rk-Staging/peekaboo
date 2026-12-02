@@ -35,6 +35,7 @@ On http and https pages, Peekaboo adds a hidden element (`#peekaboo-buffer`) tha
 | Host access to `http://*/*` and `https://*/*` | The capture hook has to be present when the page loads, on whatever site you are testing. |
 | `sidePanel` | The reporter UI lives next to the page. |
 | `activeTab` | Read and capture the tab you invoked Peekaboo on. |
+| Optional access to all sites (`<all_urls>`) | Not granted at install. Only if you press Screenshot or Full page on a tab where you did not click the Peekaboo icon, Chrome asks once. If you say no, nothing changes, and clicking the icon on that tab works as before. You can remove it in `chrome://extensions`. Nothing is sent anywhere. |
 | `scripting` | Start capture on a tab that was already open when the extension was installed. |
 | `tabCapture` | Record that tab to a short WebM file. If you did not click the Peekaboo icon on that tab, Chrome's own tab picker is used instead. No new permission is needed. |
 | `storage` | Remember recording length and whether to keep only the latest clip. |

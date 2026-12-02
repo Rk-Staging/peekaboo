@@ -37,6 +37,8 @@ export default defineManifest({
     'unlimitedStorage',
   ],
   host_permissions: ['http://*/*', 'https://*/*'],
+  // Asked only when Chrome refuses a screenshot on a tab where the icon was not clicked.
+  optional_host_permissions: ['<all_urls>'],
   content_scripts: [
     {
       matches: ['http://*/*', 'https://*/*'],

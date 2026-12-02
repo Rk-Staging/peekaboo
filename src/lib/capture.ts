@@ -15,12 +15,16 @@ async function grab(windowId: number): Promise<string> {
       if (dataUrl) return dataUrl
     } catch (error) {
       last = error
+      if (/all_urls|activeTab/i.test(String(error instanceof Error ? error.message : error))) break
       await wait(500)
     }
   }
   const message = last instanceof Error ? last.message : 'Chrome did not return a screenshot'
   if (/all_urls|activeTab/i.test(message)) {
-    throw new Error('Click the Peekaboo icon on this tab, then capture again.')
+    // Not allowed on this tab yet. Ask once, from the user's click, for the optional permission.
+    const granted = await chrome.permissions.request({ origins: ['<all_urls>'] }).catch(() => false)
+    if (granted) return chrome.tabs.captureVisibleTab(windowId, { format: 'png' })
+    throw new Error('Peekaboo needs your OK to capture this tab. Press the button again and choose Allow, or click the Peekaboo icon on this tab.')
   }
   throw new Error(message)
 }
