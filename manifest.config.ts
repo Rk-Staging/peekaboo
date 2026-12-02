@@ -1,0 +1,62 @@
+import { defineManifest } from '@crxjs/vite-plugin'
+
+export default defineManifest({
+  manifest_version: 3,
+  name: 'Peekaboo',
+  version: '1.0.0',
+  minimum_chrome_version: '116',
+  description:
+    'Capture a bug on any page: screenshot, recording, console, network, and a local report. Nothing leaves your device.',
+  icons: {
+    16: 'src/assets/icons/icon16.png',
+    32: 'src/assets/icons/icon32.png',
+    48: 'src/assets/icons/icon48.png',
+    128: 'src/assets/icons/icon128.png',
+  },
+  action: {
+    default_title: 'Open Peekaboo',
+    default_icon: {
+      16: 'src/assets/icons/icon16.png',
+      32: 'src/assets/icons/icon32.png',
+      48: 'src/assets/icons/icon48.png',
+    },
+  },
+  side_panel: {
+    default_path: 'src/sidepanel/index.html',
+  },
+  background: {
+    service_worker: 'src/background/index.ts',
+    type: 'module',
+  },
+  permissions: [
+    'sidePanel',
+    'activeTab',
+    'scripting',
+    'tabCapture',
+    'storage',
+    'unlimitedStorage',
+  ],
+  host_permissions: ['http://*/*', 'https://*/*'],
+  content_scripts: [
+    {
+      matches: ['http://*/*', 'https://*/*'],
+      js: ['src/content/index.iife.ts'],
+      run_at: 'document_start',
+    },
+    {
+      matches: ['http://*/*', 'https://*/*'],
+      js: ['src/injected/hook.iife.ts'],
+      run_at: 'document_start',
+      world: 'MAIN',
+    },
+  ],
+  commands: {
+    _execute_action: {
+      suggested_key: {
+        default: 'Alt+Shift+B',
+        mac: 'Alt+Shift+B',
+      },
+      description: 'Open Peekaboo',
+    },
+  },
+})

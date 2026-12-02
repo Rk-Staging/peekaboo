@@ -1,0 +1,34 @@
+chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => undefined)
+
+chrome.runtime.onInstalled.addListener(() => {
+  chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => undefined)
+})
+
+type ContentScript = {
+  js?: string[]
+  world?: string
+}
+
+async function injectCapture(tabId: number): Promise<void> {
+  const manifest = chrome.runtime.getManifest()
+  const scripts = (manifest.content_scripts ?? []) as ContentScript[]
+  for (const script of scripts) {
+    if (!script.js?.length) continue
+    await chrome.scripting.executeScript({
+      target: { tabId },
+      files: script.js,
+      world: script.world === 'MAIN' ? 'MAIN' : 'ISOLATED',
+    })
+  }
+}
+
+chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+  const msg = message as { type?: string; tabId?: number }
+  if (msg.type !== 'peekaboo:inject' || typeof msg.tabId !== 'number') return undefined
+  injectCapture(msg.tabId)
+    .then(() => sendResponse({ ok: true }))
+    .catch((error: unknown) => {
+      sendResponse({ ok: false, error: error instanceof Error ? error.message : 'Could not start capture' })
+    })
+  return true
+})

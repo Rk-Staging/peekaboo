@@ -1,0 +1,1298 @@
+import type { ComponentChildren, JSX } from 'preact'
+import { useEffect, useRef, useState } from 'preact/hooks'
+import type { ConsoleEntry, EnvironmentInfo, NetworkEntry, ReportInput, Severity, Shape, Snapshot } from '../shared/types'
+import {
+  SEVERITIES,
+  clip,
+  errorCount,
+  failedCount,
+  formatDuration,
+  isWebUrl,
+  pageLabel,
+  severityLabel,
+  slugify,
+  stepsFromEntries,
+  uniqueName,
+} from '../shared/format'
+import { buildMarkdown } from '../shared/markdown'
+import { flattenImage } from '../lib/annotate'
+import {
+  deleteMedia,
+  deleteReport,
+  getDraft,
+  getMedia,
+  getReport,
+  listReports,
+  pruneOldDrafts,
+  putMedia,
+  saveDraft,
+  saveReport,
+  type DraftAttachment,
+  type ReportRow,
+} from '../lib/db'
+import { captureFullPage, captureVisible } from '../lib/capture'
+import { Annotator, type Tool } from './annotator'
+import {
+  IconArrow,
+  IconBlur,
+  IconBox,
+  IconBrowser,
+  IconCamera,
+  IconChevron,
+  IconConsole,
+  IconGear,
+  IconNetwork,
+  IconPage,
+  IconPen,
+  IconRecord,
+  IconText,
+} from './icons'
+import { Mascot } from './mascot'
+import type { RecordMode } from './recording'
+
+type Settings = { recordMode: RecordMode; recordSeconds: 30 | 60 }
+
+type PanelAttachment = DraftAttachment & { blob: Blob; url: string }
+
+type Toast = { id: string; text: string }
+
+type OpenReport = {
+  report: ReportRow
+  files: { name: string; mime: string; url: string; blob: Blob }[]
+}
+
+const TOOLS: { id: Tool; label: string; icon: typeof IconPen; tint: string }[] = [
+  { id: 'pen', label: 'Pen', icon: IconPen, tint: 'text-rose-500' },
+  { id: 'arrow', label: 'Arrow', icon: IconArrow, tint: 'text-emerald-600' },
+  { id: 'rect', label: 'Box', icon: IconBox, tint: 'text-blue-600' },
+  { id: 'blur', label: 'Blur', icon: IconBlur, tint: 'text-violet-600' },
+  { id: 'text', label: 'Text', icon: IconText, tint: 'text-amber-600' },
+]
+
+const SEVERITY_CLASS: Record<Severity, { on: string; off: string }> = {
+  low: { on: 'border-emerald-500 bg-emerald-500 text-white', off: 'border-emerald-200 bg-white text-emerald-700' },
+  medium: { on: 'border-orange-500 bg-orange-500 text-white', off: 'border-orange-200 bg-white text-orange-700' },
+  high: { on: 'border-rose-500 bg-rose-500 text-white', off: 'border-rose-200 bg-white text-rose-700' },
+  critical: { on: 'border-red-700 bg-red-700 text-white', off: 'border-red-200 bg-white text-red-800' },
+}
+
+export function App() {
+  const [tab, setTab] = useState<chrome.tabs.Tab | null>(null)
+  const [snapshot, setSnapshot] = useState<Snapshot | null>(null)
+  const [pageError, setPageError] = useState<'missing' | null>(null)
+  const [view, setView] = useState<'report' | 'history'>('report')
+  const [settingsOpen, setSettingsOpen] = useState(false)
+  const [settings, setSettings] = useState<Settings>({ recordMode: 'max', recordSeconds: 60 })
+  const [title, setTitle] = useState('')
+  const [titleDirty, setTitleDirty] = useState(false)
+  const [steps, setSteps] = useState('')
+  const [stepsDirty, setStepsDirty] = useState(false)
+  const [expected, setExpected] = useState('')
+  const [actual, setActual] = useState('')
+  const [actualDirty, setActualDirty] = useState(false)
+  const [severity, setSeverity] = useState<Severity>('medium')
+  const [attachments, setAttachments] = useState<PanelAttachment[]>([])
+  const [selectedId, setSelectedId] = useState<string | null>(null)
+  const [tool, setTool] = useState<Tool>('arrow')
+  const [hydrated, setHydrated] = useState(false)
+  const [captureState, setCaptureState] = useState<'idle' | 'visible' | 'full'>('idle')
+  const [progress, setProgress] = useState('')
+  const [recording, setRecording] = useState(false)
+  const [elapsed, setElapsed] = useState(0)
+  const [busy, setBusy] = useState<'pdf' | 'zip' | 'save' | null>(null)
+  const [toasts, setToasts] = useState<Toast[]>([])
+  const [reports, setReports] = useState<ReportRow[]>([])
+  const [opened, setOpened] = useState<OpenReport | null>(null)
+  const [confirmId, setConfirmId] = useState<string | null>(null)
+  const recorderRef = useRef<{ stop: () => Promise<Blob | null> } | null>(null)
+  const attachmentsRef = useRef(attachments)
+  const settingsReady = useRef(false)
+  attachmentsRef.current = attachments
+
+  useEffect(() => {
+    void import('./recording')
+    pruneOldDrafts().catch(() => undefined)
+    listReports().then(setReports).catch(() => undefined)
+    chrome.storage.local
+      .get('settings')
+      .then((stored) => {
+        const value = stored.settings as Partial<Settings> | undefined
+        if (value) {
+          setSettings({
+            recordMode: value.recordMode === 'rolling' ? 'rolling' : 'max',
+            recordSeconds: value.recordSeconds === 30 ? 30 : 60,
+          })
+        }
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        settingsReady.current = true
+      })
+  }, [])
+
+  useEffect(() => {
+    if (!settingsReady.current) return
+    chrome.storage.local.set({ settings }).catch(() => undefined)
+  }, [settings])
+
+  useEffect(() => {
+    const params = new URLSearchParams(location.search)
+    const forced = params.get('tabId')
+    let stopped = false
+    const apply = (next: chrome.tabs.Tab | null) => {
+      if (stopped) return
+      setTab((current) => {
+        if (current?.id === next?.id && current?.url === next?.url && current?.title === next?.title) return current
+        return next
+      })
+    }
+    const resolve = async () => {
+      try {
+        if (forced) {
+          apply(await chrome.tabs.get(Number(forced)))
+          return
+        }
+        const [active] = await chrome.tabs.query({ active: true, currentWindow: true })
+        apply(active ?? null)
+      } catch {
+        apply(null)
+      }
+    }
+    void resolve()
+    if (forced) return () => { stopped = true }
+    const onActivated = () => void resolve()
+    const onUpdated = (_id: number, info: { url?: string; title?: string; status?: string }) => {
+      if (info.url || info.title || info.status === 'complete') void resolve()
+    }
+    chrome.tabs.onActivated.addListener(onActivated)
+    chrome.tabs.onUpdated.addListener(onUpdated)
+    return () => {
+      stopped = true
+      chrome.tabs.onActivated.removeListener(onActivated)
+      chrome.tabs.onUpdated.removeListener(onUpdated)
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!tab?.id) return
+    let cancelled = false
+    setHydrated(false)
+    setOpened(null)
+    getDraft(tab.id)
+      .then(async (draft) => {
+        if (cancelled) return
+        if (!draft) {
+          setTitle('')
+          setTitleDirty(false)
+          setSteps('')
+          setStepsDirty(false)
+          setExpected('')
+          setActual('')
+          setActualDirty(false)
+          setSeverity('medium')
+          setAttachments((current) => {
+            current.forEach((item) => URL.revokeObjectURL(item.url))
+            return []
+          })
+          setSelectedId(null)
+          return
+        }
+        setTitle(draft.title)
+        setTitleDirty(draft.titleDirty)
+        setSteps(draft.steps)
+        setStepsDirty(draft.stepsDirty)
+        setExpected(draft.expected)
+        setActual(draft.actual)
+        setActualDirty(draft.actualDirty)
+        setSeverity(draft.severity)
+        const restored: PanelAttachment[] = []
+        for (const ref of draft.attachments) {
+          const media = await getMedia(ref.id)
+          if (!media) continue
+          restored.push({ ...ref, shapes: ref.shapes ?? [], blob: media.blob, url: URL.createObjectURL(media.blob) })
+        }
+        if (cancelled) {
+          restored.forEach((item) => URL.revokeObjectURL(item.url))
+          return
+        }
+        setAttachments((current) => {
+          current.forEach((item) => URL.revokeObjectURL(item.url))
+          return restored
+        })
+        setSelectedId(restored[restored.length - 1]?.id ?? null)
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        if (!cancelled) setHydrated(true)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [tab?.id])
+
+  useEffect(() => {
+    if (!hydrated || !tab?.id) return
+    const handle = window.setTimeout(() => {
+      const draftAttachments: DraftAttachment[] = attachments.map(({ blob: _blob, url: _url, ...meta }) => meta)
+      saveDraft({
+        tabId: tab.id!,
+        title,
+        titleDirty,
+        steps,
+        stepsDirty,
+        expected,
+        actual,
+        actualDirty,
+        severity,
+        attachments: draftAttachments,
+        updatedAt: Date.now(),
+      }).catch(() => undefined)
+    }, 200)
+    return () => window.clearTimeout(handle)
+  }, [hydrated, tab?.id, title, titleDirty, steps, stepsDirty, expected, actual, actualDirty, severity, attachments])
+
+  useEffect(() => {
+    if (!tab?.id || !isWebUrl(tab.url)) return
+    let stopped = false
+    let signature = ''
+    const pull = async () => {
+      try {
+        const next = (await chrome.tabs.sendMessage(tab.id!, { type: 'peekaboo:get-snapshot' })) as Snapshot
+        if (stopped || !next?.environment) return
+        const key = snapshotKey(next)
+        if (key !== signature) {
+          signature = key
+          setSnapshot(next)
+        }
+        setPageError(null)
+      } catch {
+        if (!stopped) setPageError('missing')
+      }
+    }
+    void pull()
+    const timer = window.setInterval(() => void pull(), 1000)
+    const onMessage = (message: { type?: string }, sender: chrome.runtime.MessageSender) => {
+      if (message?.type === 'peekaboo:updated' && sender.tab?.id === tab.id) void pull()
+    }
+    chrome.runtime.onMessage.addListener(onMessage)
+    return () => {
+      stopped = true
+      window.clearInterval(timer)
+      chrome.runtime.onMessage.removeListener(onMessage)
+    }
+  }, [tab?.id, tab?.url])
+
+  useEffect(() => {
+    if (!snapshot || !hydrated || titleDirty) return
+    const first = firstProblem(snapshot.console)
+    const next = first ? clip(first.message, 90) : `Bug on ${snapshot.title || 'this page'}`
+    setTitle((current) => (current === next ? current : next))
+  }, [snapshot, hydrated, titleDirty])
+
+  useEffect(() => {
+    if (!snapshot || !hydrated || stepsDirty) return
+    const next = stepsFromEntries(snapshot.steps)
+    setSteps((current) => (current === next ? current : next))
+  }, [snapshot, hydrated, stepsDirty])
+
+  useEffect(() => {
+    if (!snapshot || !hydrated || actualDirty || actual.trim()) return
+    const first = firstProblem(snapshot.console)
+    if (first) setActual(first.message)
+  }, [snapshot, hydrated, actualDirty, actual])
+
+  useEffect(() => {
+    if (view !== 'history') return
+    listReports().then(setReports).catch(() => undefined)
+  }, [view])
+
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (!(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== 'z') return
+      const target = event.target
+      if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) return
+      event.preventDefault()
+      setAttachments((current) =>
+        current.map((item) => (item.id === selectedId ? { ...item, shapes: item.shapes.slice(0, -1) } : item)),
+      )
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [selectedId])
+
+  function toast(text: string) {
+    const id = crypto.randomUUID()
+    setToasts((current) => [...current, { id, text }])
+    window.setTimeout(() => setToasts((current) => current.filter((item) => item.id !== id)), 3200)
+  }
+
+  const selected = attachments.find((item) => item.id === selectedId) ?? null
+  const markdown = buildMarkdown(currentInput())
+  const consoleErrors = errorCount(snapshot?.console ?? [])
+  const networkFailed = failedCount(snapshot?.network ?? [])
+
+  function currentInput(createdAt = Date.now()): ReportInput {
+    return {
+      title: title.trim() || 'Untitled bug',
+      severity,
+      steps,
+      expected,
+      actual,
+      url: snapshot?.url || tab?.url || '',
+      environment: snapshot?.environment ?? null,
+      console: snapshot?.console ?? [],
+      network: snapshot?.network ?? [],
+      createdAt,
+      attachmentNames: attachments.map((item) => item.name),
+    }
+  }
+
+  async function rememberImage(kind: 'screenshot' | 'fullpage', blob: Blob) {
+    const name = uniqueName(kind === 'fullpage' ? 'full-page' : 'screenshot', 'png', attachmentsRef.current.map((item) => item.name))
+    const id = crypto.randomUUID()
+    const mime = blob.type || 'image/png'
+    await putMedia({ id, name, mime, blob })
+    const url = URL.createObjectURL(blob)
+    const next: PanelAttachment = { id, kind, name, mime, blob, url, shapes: [], createdAt: Date.now() }
+    setAttachments((current) => [...current, next])
+    setSelectedId(id)
+  }
+
+  async function onScreenshot() {
+    if (!tab || captureState !== 'idle') return
+    setCaptureState('visible')
+    try {
+      const blob = await captureVisible(tab)
+      await rememberImage('screenshot', blob)
+      toast('Screenshot captured')
+    } catch (error) {
+      toast(error instanceof Error ? error.message : 'Could not capture the tab')
+    } finally {
+      setCaptureState('idle')
+    }
+  }
+
+  async function onFullPage() {
+    if (!tab || captureState !== 'idle') return
+    setCaptureState('full')
+    setProgress('Preparing full page…')
+    try {
+      const result = await captureFullPage(tab, (done, total) => setProgress(`Capturing ${done} of ${total}`))
+      await rememberImage('fullpage', result.blob)
+      toast(result.truncated ? 'Captured the top of a long page' : 'Full page captured')
+    } catch (error) {
+      toast(error instanceof Error ? error.message : 'Could not capture the full page')
+    } finally {
+      setCaptureState('idle')
+      setProgress('')
+    }
+  }
+
+  async function onRecord() {
+    if (!tab) return
+    if (recorderRef.current) {
+      const handle = recorderRef.current
+      recorderRef.current = null
+      setRecording(false)
+      try {
+        const blob = await handle.stop()
+        if (blob && blob.size) await rememberVideo(blob)
+        else toast('Recording was empty')
+      } catch (error) {
+        toast(error instanceof Error ? error.message : 'Could not stop the recording')
+      }
+      return
+    }
+    setRecording(true)
+    setElapsed(0)
+    try {
+      const { recordTab } = await import('./recording')
+      const handle = await recordTab(tab, {
+        mode: settings.recordMode,
+        maxMs: settings.recordSeconds * 1000,
+        onElapsed: setElapsed,
+        onAutoStop: (blob) => {
+          if (!recorderRef.current) return
+          recorderRef.current = null
+          setRecording(false)
+          if (blob && blob.size) void rememberVideo(blob)
+          toast(settings.recordMode === 'rolling' ? 'Kept the latest clip' : 'Recording reached the time limit')
+        },
+      })
+      recorderRef.current = handle
+    } catch (error) {
+      setRecording(false)
+      toast(error instanceof Error ? error.message : 'Could not record this tab')
+    }
+  }
+
+  async function rememberVideo(blob: Blob) {
+    const name = uniqueName('recording', 'webm', attachmentsRef.current.map((item) => item.name))
+    const id = crypto.randomUUID()
+    const mime = blob.type || 'video/webm'
+    await putMedia({ id, name, mime, blob })
+    const url = URL.createObjectURL(blob)
+    const next: PanelAttachment = { id, kind: 'video', name, mime, blob, url, shapes: [], createdAt: Date.now() }
+    setAttachments((current) => [...current, next])
+    setSelectedId(id)
+    toast('Recording added')
+  }
+
+  async function removeAttachment(id: string) {
+    const found = attachments.find((item) => item.id === id)
+    if (found) URL.revokeObjectURL(found.url)
+    setAttachments((current) => current.filter((item) => item.id !== id))
+    if (selectedId === id) setSelectedId(null)
+    await deleteMedia(id).catch(() => undefined)
+  }
+
+  async function renderedBlob(item: PanelAttachment): Promise<Blob> {
+    if (!item.mime.startsWith('image/') || !item.shapes.length) return item.blob
+    return flattenImage(item.url, item.shapes)
+  }
+
+  async function filesForExport() {
+    const files: { name: string; blob: Blob; mime: string }[] = []
+    for (const item of attachmentsRef.current) {
+      const blob = await renderedBlob(item)
+      files.push({ name: item.name, blob, mime: blob.type || item.mime })
+    }
+    return files
+  }
+
+  async function copyMarkdown() {
+    try {
+      await navigator.clipboard.writeText(markdown)
+    } catch {
+      const area = document.createElement('textarea')
+      area.value = markdown
+      document.body.appendChild(area)
+      area.select()
+      document.execCommand('copy')
+      area.remove()
+    }
+    toast('Copied Markdown')
+  }
+
+  async function exportPdf(input: ReportInput, files: { name: string; blob: Blob; mime: string }[]) {
+    setBusy('pdf')
+    try {
+      const { buildPdf } = await import('../lib/pdf')
+      const images = []
+      for (const file of files) {
+        if (!file.mime.startsWith('image/')) continue
+        images.push({ name: file.name, bytes: new Uint8Array(await file.blob.arrayBuffer()) })
+      }
+      const bytes = await buildPdf(input, images)
+      downloadBytes(bytes, 'application/pdf', `peekaboo-${slugify(input.title)}.pdf`)
+      toast('PDF downloaded')
+    } catch (error) {
+      toast(error instanceof Error ? error.message : 'Could not export the PDF')
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  async function exportZip(input: ReportInput, files: { name: string; blob: Blob }[], environment: EnvironmentInfo | null, logs: ConsoleEntry[], network: NetworkEntry[]) {
+    setBusy('zip')
+    try {
+      const { buildReportZip } = await import('../lib/zip-report')
+      const packed = []
+      for (const file of files) {
+        packed.push({ name: file.name, data: new Uint8Array(await file.blob.arrayBuffer()) })
+      }
+      const bytes = buildReportZip(input, packed, { console: logs, network, environment })
+      downloadBytes(bytes, 'application/zip', `peekaboo-${slugify(input.title)}.zip`)
+      toast('ZIP downloaded')
+    } catch (error) {
+      toast(error instanceof Error ? error.message : 'Could not export the ZIP')
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  async function onSave() {
+    if (busy) return
+    setBusy('save')
+    try {
+      const stored = []
+      for (const item of attachments) {
+        const blob = await renderedBlob(item)
+        const id = crypto.randomUUID()
+        const mime = blob.type || item.mime
+        await putMedia({ id, name: item.name, mime, blob })
+        stored.push({ id, kind: item.kind, name: item.name, mime })
+      }
+      const createdAt = Date.now()
+      const input = currentInput(createdAt)
+      await saveReport({
+        id: crypto.randomUUID(),
+        createdAt,
+        title: input.title,
+        severity,
+        steps,
+        expected,
+        actual,
+        url: input.url,
+        environment: input.environment,
+        console: input.console,
+        network: input.network,
+        attachments: stored,
+      })
+      toast('Saved on this device')
+      setView('history')
+    } catch (error) {
+      toast(error instanceof Error ? error.message : 'Could not save the report')
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  async function openSaved(id: string) {
+    const report = await getReport(id)
+    if (!report) return
+    const files: OpenReport['files'] = []
+    for (const attachment of report.attachments) {
+      const media = await getMedia(attachment.id)
+      if (!media) continue
+      files.push({
+        name: attachment.name,
+        mime: media.mime,
+        blob: media.blob,
+        url: URL.createObjectURL(media.blob),
+      })
+    }
+    setOpened((current) => {
+      current?.files.forEach((file) => URL.revokeObjectURL(file.url))
+      return { report, files }
+    })
+  }
+
+  async function onDelete(id: string) {
+    await deleteReport(id)
+    if (opened?.report.id === id) {
+      opened.files.forEach((file) => URL.revokeObjectURL(file.url))
+      setOpened(null)
+    }
+    setConfirmId(null)
+    setReports(await listReports())
+    toast('Report deleted')
+  }
+
+  async function startCapturing() {
+    if (!tab?.id) return
+    const response = (await chrome.runtime.sendMessage({ type: 'peekaboo:inject', tabId: tab.id })) as { ok?: boolean; error?: string }
+    if (!response?.ok) {
+      toast(response?.error || 'Refresh the page to start capturing')
+      return
+    }
+    toast('Capturing this page')
+    window.setTimeout(() => {
+      chrome.tabs.sendMessage(tab.id!, { type: 'peekaboo:get-snapshot' }).then((next) => {
+        if (next) {
+          setSnapshot(next as Snapshot)
+          setPageError(null)
+        }
+      }).catch(() => undefined)
+    }, 200)
+  }
+
+  async function clearCaptured() {
+    if (tab?.id && isWebUrl(tab.url)) {
+      await chrome.tabs.sendMessage(tab.id, { type: 'peekaboo:clear' }).catch(() => undefined)
+    }
+    if (!stepsDirty) setSteps('')
+    setSnapshot((current) =>
+      current ? { ...current, console: [], network: [], steps: stepsDirty ? current.steps : [] } : current,
+    )
+    toast('Cleared logs and steps on this page')
+  }
+
+  const banner = !tab
+    ? 'Looking for the active tab…'
+    : !isWebUrl(tab.url)
+      ? 'Peekaboo captures http and https pages. Open the site you are testing.'
+      : pageError
+        ? 'This page is not sharing logs yet. Refresh it, or start capturing.'
+        : null
+
+  return (
+    <div data-testid="panel" className="min-h-full pb-8">
+      <div className="px-3 pt-3">
+        <header
+          className="relative overflow-hidden rounded-[28px] px-4 pb-4 pt-3 text-white shadow-[0_12px_30px_rgba(109,77,255,0.28)]"
+          style={{ background: 'linear-gradient(115deg,#6d4dff 0%,#b44bff 42%,#ff5b8a 72%,#ff8a3d 100%)' }}
+        >
+          <button
+            type="button"
+            className="absolute right-3 top-3 grid h-9 w-9 place-items-center rounded-full bg-white/15 text-white hover:bg-white/25"
+            aria-label="Settings"
+            onClick={() => setSettingsOpen(true)}
+          >
+            <IconGear className="h-5 w-5" />
+          </button>
+          <div className="flex items-center gap-3 pr-10">
+            <Mascot className="h-16 w-16 shrink-0" />
+            <div className="min-w-0">
+              <p className="text-[10px] font-extrabold uppercase tracking-[0.18em] text-white/80">Local and private</p>
+              <h1 className="text-[28px] font-extrabold leading-none tracking-tight">Peekaboo</h1>
+              <p className="mt-1 text-[12.5px] font-semibold leading-snug text-white/92">
+                Capture. Annotate. Report. Squash bugs faster.
+              </p>
+            </div>
+          </div>
+        </header>
+        <div className="mt-3 grid grid-cols-2 gap-1 rounded-2xl bg-white p-1 shadow-sm">
+          <button
+            type="button"
+            className={segmentClass(view === 'report')}
+            aria-pressed={view === 'report'}
+            onClick={() => setView('report')}
+          >
+            Report
+          </button>
+          <button
+            type="button"
+            className={segmentClass(view === 'history')}
+            aria-pressed={view === 'history'}
+            onClick={() => setView('history')}
+          >
+            History{reports.length ? ` (${reports.length})` : ''}
+          </button>
+        </div>
+      </div>
+
+      {view === 'history' ? (
+        <HistoryView
+          reports={reports}
+          opened={opened}
+          confirmId={confirmId}
+          busy={busy}
+          onOpen={(id) => void openSaved(id)}
+          onAskDelete={setConfirmId}
+          onDelete={(id) => void onDelete(id)}
+          onBack={() => {
+            opened?.files.forEach((file) => URL.revokeObjectURL(file.url))
+            setOpened(null)
+          }}
+          onPdf={() => {
+            if (!opened) return
+            const input = inputFromReport(opened.report)
+            void exportPdf(input, opened.files)
+          }}
+          onZip={() => {
+            if (!opened) return
+            const input = inputFromReport(opened.report)
+            void exportZip(input, opened.files, opened.report.environment, opened.report.console, opened.report.network)
+          }}
+          onCopy={() => {
+            if (!opened) return
+            void navigator.clipboard.writeText(buildMarkdown(inputFromReport(opened.report))).then(
+              () => toast('Copied Markdown'),
+              () => toast('Could not copy'),
+            )
+          }}
+        />
+      ) : (
+        <main className="space-y-3 px-3 pt-3">
+          <section className="rounded-[24px] bg-white p-3 shadow-sm">
+            <div className="mb-2 flex items-baseline justify-between gap-2">
+              <h2 className="text-sm font-extrabold">Capture</h2>
+              <p className="truncate text-[11px] font-bold text-slate-400" data-testid="page-label">
+                {pageLabel(tab?.url)}
+              </p>
+            </div>
+            {banner && (
+              <div className="mb-3 rounded-2xl bg-amber-50 px-3 py-2 text-xs font-semibold leading-relaxed text-amber-900">
+                <p>{banner}</p>
+                {pageError && isWebUrl(tab?.url) && (
+                  <button type="button" className="mt-2 font-extrabold text-violet-700 underline" onClick={() => void startCapturing()}>
+                    Start capturing
+                  </button>
+                )}
+              </div>
+            )}
+            <div className="grid grid-cols-3 gap-2">
+              <CaptureButton label="Screenshot" tint="border border-slate-200 bg-white text-slate-800 shadow-sm" disabled={captureState !== 'idle' || !isWebUrl(tab?.url)} onClick={() => void onScreenshot()}>
+                <IconCamera className="h-5 w-5" />
+              </CaptureButton>
+              <CaptureButton
+                label={recording ? 'Stop' : 'Record'}
+                tint={recording ? 'bg-rose-600 text-white' : 'bg-rose-500 text-white'}
+                disabled={!isWebUrl(tab?.url) && !recording}
+                onClick={() => void onRecord()}
+              >
+                <IconRecord className="h-4 w-4" />
+              </CaptureButton>
+              <CaptureButton label="Full page" tint="bg-violet-600 text-white" disabled={captureState !== 'idle' || !isWebUrl(tab?.url)} onClick={() => void onFullPage()}>
+                <IconPage className="h-5 w-5" />
+              </CaptureButton>
+            </div>
+            {(recording || progress) && (
+              <div className="mt-3 flex items-center gap-2 rounded-2xl bg-rose-50 px-3 py-2 text-sm font-extrabold text-rose-700" data-testid="capture-status">
+                <span className="relative flex h-2.5 w-2.5">
+                  <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-rose-400 opacity-75" />
+                  <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-rose-600" />
+                </span>
+                {progress || `${formatDuration(elapsed)} Recording…`}
+              </div>
+            )}
+            <div className="mt-3 flex gap-2 overflow-x-auto" data-testid="thumbnails">
+              {attachments.length === 0 && (
+                <p className="py-2 text-xs font-semibold text-slate-400">Screenshots and video land here.</p>
+              )}
+              {attachments.map((item) => (
+                <div key={item.id} className="relative shrink-0">
+                  <button
+                    type="button"
+                    className={`block h-[68px] w-[88px] overflow-hidden rounded-xl border-2 bg-slate-100 ${selectedId === item.id ? 'border-violet-500' : 'border-transparent'}`}
+                    onClick={() => setSelectedId(item.id)}
+                    aria-label={`Select ${item.name}`}
+                  >
+                    {item.mime.startsWith('video/') ? (
+                      <span className="grid h-full place-items-center text-[11px] font-extrabold text-violet-700">Video</span>
+                    ) : (
+                      <img src={item.url} alt="" className="h-full w-full object-cover" />
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    className="absolute -right-1 -top-1 grid h-5 w-5 place-items-center rounded-full bg-slate-900 text-[11px] font-bold text-white"
+                    aria-label={`Remove ${item.name}`}
+                    onClick={() => void removeAttachment(item.id)}
+                  >
+                    ×
+                  </button>
+                </div>
+              ))}
+            </div>
+          </section>
+
+          <section className="rounded-[24px] bg-white p-3 shadow-sm">
+            <div className="flex items-center justify-between">
+              <h2 className="text-sm font-extrabold">Annotation</h2>
+              <button
+                type="button"
+                className="text-xs font-extrabold text-violet-700 disabled:text-slate-300"
+                disabled={!selected || !selected.shapes.length}
+                onClick={() =>
+                  setAttachments((current) =>
+                    current.map((item) => (item.id === selectedId ? { ...item, shapes: item.shapes.slice(0, -1) } : item)),
+                  )
+                }
+              >
+                Undo
+              </button>
+            </div>
+            <div className="mt-2 grid grid-cols-5 gap-1.5" role="toolbar" aria-label="Annotation tools">
+              {TOOLS.map((item) => {
+                const Icon = item.icon
+                const active = tool === item.id
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    aria-pressed={active}
+                    className={`flex flex-col items-center gap-1 rounded-2xl border px-1 py-2 text-[10px] font-extrabold ${active ? 'border-violet-300 bg-violet-50' : 'border-slate-100 bg-slate-50'} ${item.tint}`}
+                    onClick={() => setTool(item.id)}
+                  >
+                    <Icon className="h-4 w-4" />
+                    {item.label}
+                  </button>
+                )
+              })}
+            </div>
+            {selected?.mime.startsWith('image/') ? (
+              <Annotator
+                url={selected.url}
+                shapes={selected.shapes}
+                tool={tool}
+                onChange={(shapes: Shape[]) =>
+                  setAttachments((current) => current.map((item) => (item.id === selected.id ? { ...item, shapes } : item)))
+                }
+              />
+            ) : selected?.mime.startsWith('video/') ? (
+              <video data-testid="recording-preview" className="mt-3 w-full rounded-2xl bg-black" src={selected.url} controls />
+            ) : (
+              <p className="mt-3 text-xs font-semibold text-slate-400">Capture a screenshot, then mark it up. Blur hides secrets.</p>
+            )}
+          </section>
+
+          <InfoCard
+            testId="console-card"
+            icon={<IconConsole className="h-4 w-4 text-sky-600" />}
+            title="Console"
+            summary={consoleErrors ? `${consoleErrors} ${consoleErrors === 1 ? 'error' : 'errors'}` : 'No errors'}
+            summaryTestId="console-summary"
+            badge={consoleErrors > 0}
+          >
+            <LogList
+              testId="console-list"
+              empty="No console messages yet."
+              rows={(snapshot?.console ?? []).filter((entry) => entry.level === 'error' || entry.level === 'warn' || entry.level === 'rejection')}
+              render={(entry) => (
+                <span>
+                  <span className={entry.level === 'warn' ? 'text-amber-600' : 'text-rose-600'}>{entry.level}</span> {entry.message}
+                </span>
+              )}
+            />
+          </InfoCard>
+          <InfoCard
+            testId="network-card"
+            icon={<IconNetwork className="h-4 w-4 text-violet-600" />}
+            title="Network"
+            summary={networkSummary(snapshot?.network ?? [])}
+            summaryTestId="network-summary"
+            badge={networkFailed > 0}
+          >
+            <LogList
+              testId="network-list"
+              empty="No requests captured yet."
+              rows={snapshot?.network ?? []}
+              render={(entry) => (
+                <span>
+                  <span className="font-extrabold">{entry.method}</span> {shortUrl(entry.url)}{' '}
+                  <span className={entry.failed ? 'text-rose-600' : 'text-emerald-600'}>{entry.status || 'failed'}</span>{' '}
+                  <span className="text-slate-400">{entry.duration} ms</span>
+                </span>
+              )}
+            />
+          </InfoCard>
+          <InfoCard
+            testId="browser-card"
+            icon={<IconBrowser className="h-4 w-4 text-slate-600" />}
+            title="Browser"
+            summary={snapshot ? `${snapshot.environment.browser}` : 'Waiting for the page'}
+            summaryTestId="browser-summary"
+          >
+            {snapshot && (
+              <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-[11px]">
+                <dt className="font-extrabold text-slate-400">OS</dt>
+                <dd>{snapshot.environment.platform}</dd>
+                <dt className="font-extrabold text-slate-400">Viewport</dt>
+                <dd>
+                  {snapshot.environment.viewport.width}×{snapshot.environment.viewport.height}
+                </dd>
+                <dt className="font-extrabold text-slate-400">Screen</dt>
+                <dd>
+                  {snapshot.environment.screen.width}×{snapshot.environment.screen.height} · {formatRatio(snapshot.environment.devicePixelRatio)}
+                </dd>
+                <dt className="font-extrabold text-slate-400">URL</dt>
+                <dd className="break-all">{snapshot.url}</dd>
+              </dl>
+            )}
+          </InfoCard>
+
+          <section className="rounded-[24px] bg-white p-3 shadow-sm">
+            <h2 className="text-sm font-extrabold">Steps to reproduce</h2>
+            <textarea
+              data-testid="steps"
+              className="mt-2 min-h-28 w-full rounded-2xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm font-semibold leading-relaxed outline-none focus:border-violet-400"
+              value={steps}
+              placeholder={'1. Opened the page\n2. Clicked the control that failed'}
+              onInput={(event) => {
+                setStepsDirty(true)
+                setSteps(event.currentTarget.value)
+              }}
+            />
+            <label className="mt-3 block text-[11px] font-extrabold uppercase tracking-wide text-slate-400">
+              Title
+              <input
+                data-testid="title"
+                className="mt-1 w-full rounded-2xl border border-slate-200 bg-white px-3 py-2 text-sm font-bold normal-case tracking-normal text-slate-800 outline-none focus:border-violet-400"
+                value={title}
+                onInput={(event) => {
+                  setTitleDirty(true)
+                  setTitle(event.currentTarget.value)
+                }}
+              />
+            </label>
+            <label className="mt-3 block text-[11px] font-extrabold uppercase tracking-wide text-slate-400">
+              Expected
+              <textarea
+                data-testid="expected"
+                className="mt-1 min-h-16 w-full rounded-2xl border border-slate-200 px-3 py-2 text-sm font-semibold normal-case tracking-normal outline-none focus:border-violet-400"
+                value={expected}
+                placeholder="What should have happened"
+                onInput={(event) => setExpected(event.currentTarget.value)}
+              />
+            </label>
+            <label className="mt-3 block text-[11px] font-extrabold uppercase tracking-wide text-slate-400">
+              Actual
+              <textarea
+                data-testid="actual"
+                className="mt-1 min-h-16 w-full rounded-2xl border border-slate-200 px-3 py-2 text-sm font-semibold normal-case tracking-normal outline-none focus:border-violet-400"
+                value={actual}
+                placeholder="What happened instead"
+                onInput={(event) => {
+                  setActualDirty(true)
+                  setActual(event.currentTarget.value)
+                }}
+              />
+            </label>
+          </section>
+
+          <section className="rounded-[24px] bg-white p-3 shadow-sm">
+            <h2 className="text-sm font-extrabold">Severity</h2>
+            <div className="mt-2 grid grid-cols-4 gap-1.5" role="radiogroup" aria-label="Severity">
+              {SEVERITIES.map((level) => (
+                <button
+                  key={level}
+                  type="button"
+                  role="radio"
+                  aria-checked={severity === level}
+                  data-testid={`severity-${level}`}
+                  className={`rounded-full border px-1 py-1.5 text-[11px] font-extrabold ${severity === level ? SEVERITY_CLASS[level].on : SEVERITY_CLASS[level].off}`}
+                  onClick={() => setSeverity(level)}
+                >
+                  {severityLabel(level)}
+                </button>
+              ))}
+            </div>
+          </section>
+
+          <button
+            type="button"
+            data-testid="save-report"
+            className="flex w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-violet-600 via-fuchsia-500 to-orange-400 px-4 py-3 text-base font-extrabold text-white shadow-lg disabled:opacity-60"
+            disabled={busy !== null}
+            onClick={() => void onSave()}
+          >
+            <Mascot className="h-7 w-7" />
+            {busy === 'save' ? 'Saving…' : 'Save report'}
+          </button>
+          <div className="grid grid-cols-2 gap-2">
+            <button type="button" className={secondaryButton} onClick={() => void copyMarkdown()}>
+              Copy Markdown
+            </button>
+            <button
+              type="button"
+              className={secondaryButton}
+              disabled={busy !== null}
+              onClick={() => void filesForExport().then((files) => exportPdf(currentInput(), files))}
+            >
+              {busy === 'pdf' ? 'Exporting…' : 'Export PDF'}
+            </button>
+          </div>
+          <button
+            type="button"
+            className="w-full rounded-2xl border border-slate-200 bg-white px-4 py-3 text-sm font-extrabold text-slate-800 shadow-sm disabled:opacity-60"
+            disabled={busy !== null}
+            onClick={() =>
+              void filesForExport().then((files) =>
+                exportZip(currentInput(), files, snapshot?.environment ?? null, snapshot?.console ?? [], snapshot?.network ?? []),
+              )
+            }
+          >
+            {busy === 'zip' ? 'Packing…' : 'Download ZIP'}
+          </button>
+          <p className="px-1 text-center text-[11px] font-semibold leading-relaxed text-slate-400">
+            Exports stay on this device. Hand the ZIP or PDF to whatever tracker you use.
+          </p>
+          <pre data-testid="markdown-preview" className="sr-only">
+            {markdown}
+          </pre>
+        </main>
+      )}
+
+      {settingsOpen && (
+        <div className="fixed inset-0 z-20" role="dialog" aria-label="Settings">
+          <button type="button" className="absolute inset-0 bg-slate-900/40" aria-label="Close settings" onClick={() => setSettingsOpen(false)} />
+          <div className="absolute inset-x-3 top-16 rounded-[24px] bg-white p-4 shadow-2xl">
+            <div className="flex items-center justify-between">
+              <h2 className="text-base font-extrabold">Settings</h2>
+              <button type="button" className="text-sm font-extrabold text-slate-400" onClick={() => setSettingsOpen(false)}>
+                Done
+              </button>
+            </div>
+            <p className="mt-1 text-xs font-semibold text-slate-500">Peekaboo {chrome.runtime.getManifest().version}. Nothing is uploaded.</p>
+            <fieldset className="mt-4">
+              <legend className="text-[11px] font-extrabold uppercase tracking-wide text-slate-400">Recording length</legend>
+              <div className="mt-2 grid grid-cols-2 gap-2">
+                {[30, 60].map((seconds) => (
+                  <button
+                    key={seconds}
+                    type="button"
+                    className={choiceClass(settings.recordSeconds === seconds)}
+                    aria-pressed={settings.recordSeconds === seconds}
+                    onClick={() => setSettings((current) => ({ ...current, recordSeconds: seconds as 30 | 60 }))}
+                  >
+                    {seconds} seconds
+                  </button>
+                ))}
+              </div>
+            </fieldset>
+            <fieldset className="mt-4">
+              <legend className="text-[11px] font-extrabold uppercase tracking-wide text-slate-400">When the limit hits</legend>
+              <div className="mt-2 grid grid-cols-2 gap-2">
+                <button type="button" className={choiceClass(settings.recordMode === 'max')} aria-pressed={settings.recordMode === 'max'} onClick={() => setSettings((current) => ({ ...current, recordMode: 'max' }))}>
+                  Stop
+                </button>
+                <button type="button" className={choiceClass(settings.recordMode === 'rolling')} aria-pressed={settings.recordMode === 'rolling'} onClick={() => setSettings((current) => ({ ...current, recordMode: 'rolling' }))}>
+                  Keep latest clip
+                </button>
+              </div>
+              <p className="mt-2 text-[11px] font-semibold leading-relaxed text-slate-500">
+                Rolling starts a fresh clip each interval and saves the newest one when you stop. A clip stopped in its first moments keeps the previous one instead.
+              </p>
+            </fieldset>
+            <button type="button" className="mt-4 w-full rounded-2xl bg-slate-100 px-3 py-2 text-sm font-extrabold text-slate-700" onClick={() => void clearCaptured()}>
+              Clear logs and steps
+            </button>
+          </div>
+        </div>
+      )}
+
+      <div className="pointer-events-none fixed bottom-3 left-3 right-3 z-30 flex flex-col gap-2" aria-live="polite">
+        {toasts.map((item) => (
+          <div key={item.id} role="status" className="pointer-events-auto rounded-2xl bg-slate-900 px-3 py-2 text-sm font-bold text-white shadow-lg">
+            {item.text}
+          </div>
+        ))}
+      </div>
+    </div>
+  )
+}
+
+function HistoryView(props: {
+  reports: ReportRow[]
+  opened: OpenReport | null
+  confirmId: string | null
+  busy: 'pdf' | 'zip' | 'save' | null
+  onOpen: (id: string) => void
+  onAskDelete: (id: string | null) => void
+  onDelete: (id: string) => void
+  onBack: () => void
+  onPdf: () => void
+  onZip: () => void
+  onCopy: () => void
+}) {
+  if (props.opened) {
+    const { report, files } = props.opened
+    return (
+      <div className="space-y-3 px-3 pt-3">
+        <button type="button" className="text-sm font-extrabold text-violet-700" onClick={props.onBack}>
+          Back to history
+        </button>
+        <article className="rounded-[24px] bg-white p-4 shadow-sm">
+          <p className={`inline-flex rounded-full px-2 py-0.5 text-[11px] font-extrabold ${SEVERITY_CLASS[report.severity].on}`}>
+            {severityLabel(report.severity)}
+          </p>
+          <h2 className="mt-2 text-lg font-extrabold leading-tight">{report.title}</h2>
+          <p className="mt-1 break-all text-xs font-semibold text-slate-400">{report.url}</p>
+          <h3 className="mt-4 text-xs font-extrabold uppercase tracking-wide text-slate-400">Steps</h3>
+          <pre className="mt-1 whitespace-pre-wrap text-sm font-semibold">{report.steps || 'No steps recorded.'}</pre>
+          <h3 className="mt-3 text-xs font-extrabold uppercase tracking-wide text-slate-400">Expected</h3>
+          <p className="text-sm font-semibold">{report.expected || 'Not specified.'}</p>
+          <h3 className="mt-3 text-xs font-extrabold uppercase tracking-wide text-slate-400">Actual</h3>
+          <p className="text-sm font-semibold">{report.actual || 'Not specified.'}</p>
+          <div className="mt-3 space-y-2">
+            {files.map((file) =>
+              file.mime.startsWith('video/') ? (
+                <video key={file.name} src={file.url} controls className="w-full rounded-2xl bg-black" />
+              ) : (
+                <img key={file.name} src={file.url} alt={file.name} className="w-full rounded-2xl border border-slate-100" />
+              ),
+            )}
+          </div>
+        </article>
+        <div className="grid grid-cols-2 gap-2">
+          <button type="button" className={secondaryButton} onClick={props.onCopy}>Copy Markdown</button>
+          <button type="button" className={secondaryButton} disabled={props.busy !== null} onClick={props.onPdf}>Export PDF</button>
+        </div>
+        <button type="button" className="w-full rounded-2xl border border-slate-200 bg-white px-4 py-3 text-sm font-extrabold" disabled={props.busy !== null} onClick={props.onZip}>
+          Download ZIP
+        </button>
+      </div>
+    )
+  }
+
+  return (
+    <div className="space-y-2 px-3 pt-3" data-testid="history">
+      {props.reports.length === 0 && (
+        <div className="rounded-[24px] bg-white px-4 py-8 text-center shadow-sm">
+          <Mascot className="mx-auto h-16 w-16" />
+          <p className="mt-2 text-sm font-extrabold">No saved reports yet</p>
+          <p className="mt-1 text-xs font-semibold leading-relaxed text-slate-500">
+            Capture a bug and save it. The report, screenshots, and video stay in IndexedDB on this device.
+          </p>
+        </div>
+      )}
+      {props.reports.map((report) => (
+        <article key={report.id} className="rounded-[22px] bg-white p-3 shadow-sm">
+          <button type="button" className="block w-full text-left" onClick={() => props.onOpen(report.id)}>
+            <div className="flex items-center gap-2">
+              <span className={`rounded-full px-2 py-0.5 text-[10px] font-extrabold ${SEVERITY_CLASS[report.severity].on}`}>
+                {severityLabel(report.severity)}
+              </span>
+              <span className="text-[11px] font-bold text-slate-400">{timeAgo(report.createdAt)}</span>
+            </div>
+            <h3 className="mt-1 text-sm font-extrabold leading-snug">{report.title}</h3>
+            <p className="truncate text-[11px] font-semibold text-slate-400">{pageLabel(report.url)}</p>
+          </button>
+          <div className="mt-2 flex justify-end">
+            {props.confirmId === report.id ? (
+              <button type="button" className="text-xs font-extrabold text-rose-600" onClick={() => props.onDelete(report.id)}>
+                Confirm delete
+              </button>
+            ) : (
+              <button type="button" className="text-xs font-extrabold text-slate-400" aria-label={`Delete ${report.title}`} onClick={() => props.onAskDelete(report.id)}>
+                Delete
+              </button>
+            )}
+          </div>
+        </article>
+      ))}
+    </div>
+  )
+}
+
+function InfoCard(props: {
+  testId: string
+  icon: JSX.Element
+  title: string
+  summary: string
+  summaryTestId: string
+  badge?: boolean
+  children: ComponentChildren
+}) {
+  const [open, setOpen] = useState(false)
+  return (
+    <section className="overflow-hidden rounded-[24px] bg-white shadow-sm">
+      <button
+        type="button"
+        data-testid={props.testId}
+        className="flex w-full items-center gap-2 px-3 py-3 text-left"
+        aria-expanded={open}
+        onClick={() => setOpen((value) => !value)}
+      >
+        <span className="grid h-8 w-8 place-items-center rounded-xl bg-slate-50">{props.icon}</span>
+        <span className="text-sm font-extrabold">{props.title}</span>
+        <span
+          data-testid={props.summaryTestId}
+          className={`ml-auto rounded-full px-2 py-0.5 text-[11px] font-extrabold ${props.badge ? 'bg-rose-50 text-rose-600' : 'bg-slate-100 text-slate-500'}`}
+        >
+          {props.summary}
+        </span>
+        <IconChevron className="h-4 w-4 text-slate-400" open={open} />
+      </button>
+      {open && <div className="border-t border-slate-100 px-3 py-2">{props.children}</div>}
+    </section>
+  )
+}
+
+function LogList<T>(props: { testId: string; empty: string; rows: T[]; render: (row: T) => ComponentChildren }) {
+  if (!props.rows.length) return <p className="py-1 text-xs font-semibold text-slate-400">{props.empty}</p>
+  return (
+    <ul data-testid={props.testId} className="max-h-40 space-y-1 overflow-auto">
+      {props.rows.slice(-30).map((row, index) => (
+        <li key={index} className="break-words text-[11px] font-semibold leading-snug text-slate-700">
+          {props.render(row)}
+        </li>
+      ))}
+    </ul>
+  )
+}
+
+function CaptureButton(props: {
+  label: string
+  tint: string
+  disabled?: boolean
+  onClick: () => void
+  children: ComponentChildren
+}) {
+  return (
+    <button
+      type="button"
+      disabled={props.disabled}
+      onClick={props.onClick}
+      className={`flex flex-col items-center gap-1 rounded-2xl px-1 py-2.5 text-[11px] font-extrabold disabled:opacity-50 ${props.tint}`}
+    >
+      {props.children}
+      {props.label}
+    </button>
+  )
+}
+
+function snapshotKey(snapshot: Snapshot): string {
+  const lastConsole = snapshot.console[snapshot.console.length - 1]
+  const lastNetwork = snapshot.network[snapshot.network.length - 1]
+  const lastStep = snapshot.steps[snapshot.steps.length - 1]
+  return [snapshot.url, snapshot.console.length, lastConsole?.at ?? 0, snapshot.network.length, lastNetwork?.at ?? 0, snapshot.steps.length, lastStep?.at ?? 0].join('|')
+}
+
+function firstProblem(entries: ConsoleEntry[]): ConsoleEntry | undefined {
+  return entries.find((entry) => entry.level === 'error' || entry.level === 'rejection')
+}
+
+function networkSummary(entries: NetworkEntry[]): string {
+  const failed = entries.filter((entry) => entry.failed)
+  if (!failed.length) return entries.length ? 'All good' : 'No requests'
+  if (failed.length === 1) return `1 failed (${failed[0].status || 'error'})`
+  return `${failed.length} failed`
+}
+
+function formatRatio(value: number): string {
+  const rounded = Math.round(value * 100) / 100
+  return `${rounded}x`
+}
+
+function shortUrl(value: string): string {
+  try {
+    const url = new URL(value)
+    return `${url.pathname}${url.search}` || url.host
+  } catch {
+    return value
+  }
+}
+
+function inputFromReport(report: ReportRow): ReportInput {
+  return {
+    title: report.title,
+    severity: report.severity,
+    steps: report.steps,
+    expected: report.expected,
+    actual: report.actual,
+    url: report.url,
+    environment: report.environment,
+    console: report.console,
+    network: report.network,
+    createdAt: report.createdAt,
+    attachmentNames: report.attachments.map((item) => item.name),
+  }
+}
+
+function downloadBytes(bytes: Uint8Array, mime: string, filename: string) {
+  const copy = new Uint8Array(bytes.byteLength)
+  copy.set(bytes)
+  const blob = new Blob([copy], { type: mime })
+  const url = URL.createObjectURL(blob)
+  const link = document.createElement('a')
+  link.href = url
+  link.download = filename
+  document.body.appendChild(link)
+  link.click()
+  link.remove()
+  window.setTimeout(() => URL.revokeObjectURL(url), 1500)
+}
+
+function timeAgo(timestamp: number): string {
+  const seconds = Math.max(0, Math.round((Date.now() - timestamp) / 1000))
+  if (seconds < 60) return 'just now'
+  const minutes = Math.round(seconds / 60)
+  if (minutes < 60) return `${minutes} min ago`
+  const hours = Math.round(minutes / 60)
+  if (hours < 24) return `${hours} hr ago`
+  return `${Math.round(hours / 24)} day ago`
+}
+
+function segmentClass(active: boolean): string {
+  return `rounded-xl px-3 py-2 text-sm font-extrabold ${active ? 'bg-slate-900 text-white' : 'text-slate-500'}`
+}
+
+function choiceClass(active: boolean): string {
+  return `rounded-2xl border px-2 py-2 text-sm font-extrabold ${active ? 'border-violet-500 bg-violet-50 text-violet-800' : 'border-slate-200 text-slate-600'}`
+}
+
+const secondaryButton =
+  'rounded-2xl border border-slate-200 bg-white px-3 py-3 text-sm font-extrabold text-slate-800 shadow-sm disabled:opacity-60'

@@ -1,0 +1,84 @@
+export type Severity = 'low' | 'medium' | 'high' | 'critical'
+
+export type ConsoleLevel = 'log' | 'info' | 'warn' | 'error' | 'debug' | 'rejection'
+
+export type ConsoleEntry = {
+  level: ConsoleLevel
+  message: string
+  at: number
+}
+
+export type NetworkEntry = {
+  method: string
+  url: string
+  status: number
+  duration: number
+  failed: boolean
+  kind: 'fetch' | 'xhr'
+  at: number
+}
+
+export type Step = {
+  id: string
+  text: string
+  at: number
+}
+
+export type EnvironmentInfo = {
+  userAgent: string
+  browser: string
+  platform: string
+  language: string
+  viewport: { width: number; height: number }
+  screen: { width: number; height: number }
+  devicePixelRatio: number
+  timezone: string
+  url: string
+  title: string
+}
+
+export type Snapshot = {
+  url: string
+  title: string
+  steps: Step[]
+  console: ConsoleEntry[]
+  network: NetworkEntry[]
+  environment: EnvironmentInfo
+}
+
+export type PageMetrics = {
+  scrollWidth: number
+  scrollHeight: number
+  viewportWidth: number
+  viewportHeight: number
+  devicePixelRatio: number
+}
+
+export type AttachmentKind = 'screenshot' | 'fullpage' | 'video'
+
+export type Shape =
+  | { type: 'pen'; color: string; size: number; points: { x: number; y: number }[] }
+  | { type: 'arrow'; color: string; size: number; x1: number; y1: number; x2: number; y2: number }
+  | { type: 'rect'; color: string; size: number; x: number; y: number; w: number; h: number }
+  | { type: 'blur'; x: number; y: number; w: number; h: number }
+  | { type: 'text'; color: string; size: number; x: number; y: number; text: string }
+
+export type ReportInput = {
+  title: string
+  severity: Severity
+  steps: string
+  expected: string
+  actual: string
+  url: string
+  environment: EnvironmentInfo | null
+  console: ConsoleEntry[]
+  network: NetworkEntry[]
+  createdAt: number
+  attachmentNames: string[]
+}
+
+export type HookState = {
+  console: ConsoleEntry[]
+  network: NetworkEntry[]
+  nav: { url: string; at: number }[]
+}

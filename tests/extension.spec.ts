@@ -1,0 +1,150 @@
+import { test, expect, chromium, type BrowserContext, type Page, type Worker } from '@playwright/test'
+import { strFromU8, unzipSync } from 'fflate'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+
+const extensionPath = path.resolve('dist')
+const demoUrl = 'http://127.0.0.1:8731/checkout'
+const artifactDir = process.env.PEEKABOO_ARTIFACT_DIR ?? path.resolve('test-results/screenshots')
+
+test.describe.serial('Peekaboo panel', () => {
+  let context: BrowserContext
+  let worker: Worker
+  let extensionId: string
+  let demo: Page
+  let panel: Page
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'peekaboo-profile-'))
+
+  test.beforeAll(async () => {
+    context = await chromium.launchPersistentContext(profile, {
+      headless: false,
+      viewport: { width: 1280, height: 900 },
+      args: [
+        '--no-sandbox',
+        '--disable-dev-shm-usage',
+        `--disable-extensions-except=${extensionPath}`,
+        `--load-extension=${extensionPath}`,
+      ],
+    })
+    worker = context.serviceWorkers()[0] ?? (await context.waitForEvent('serviceworker', { timeout: 20_000 }))
+    extensionId = new URL(worker.url()).host
+    demo = context.pages()[0] ?? (await context.newPage())
+    await demo.goto(demoUrl, { waitUntil: 'domcontentloaded' })
+    await expect.poll(async () => demo.locator('#peekaboo-buffer').textContent(), { timeout: 15_000 }).toContain(
+      'the card was declined by the bank',
+    )
+    const tabId = await worker.evaluate(async () => {
+      const tabs = await chrome.tabs.query({ url: 'http://127.0.0.1:8731/*' })
+      return tabs[0]?.id ?? null
+    })
+    expect(tabId).toBeTruthy()
+    const manifest = JSON.parse(fs.readFileSync(path.join(extensionPath, 'manifest.json'), 'utf8')) as {
+      side_panel?: { default_path?: string }
+    }
+    const panelPath = manifest.side_panel?.default_path
+    expect(panelPath).toBeTruthy()
+    panel = await context.newPage()
+    await panel.setViewportSize({ width: 420, height: 1000 })
+    await panel.goto(`chrome-extension://${extensionId}/${panelPath}?tabId=${tabId}`)
+  })
+
+  test.afterAll(async () => {
+    await context?.close()
+    fs.rmSync(profile, { recursive: true, force: true })
+  })
+
+  test('opens the side panel on the demo checkout', async () => {
+    await expect(panel.getByRole('heading', { name: 'Peekaboo' })).toBeVisible()
+    await expect(panel.getByRole('button', { name: 'Screenshot' })).toBeVisible()
+    await expect(panel.getByRole('button', { name: 'Record' })).toBeVisible()
+    await expect(panel.getByRole('button', { name: 'Full page' })).toBeVisible()
+    await expect(panel.getByTestId('page-label')).toContainText('127.0.0.1')
+    const behavior = await worker.evaluate(async () => chrome.sidePanel.getPanelBehavior())
+    expect(behavior.openPanelOnActionClick).toBe(true)
+    const options = await worker.evaluate(async () => chrome.sidePanel.getOptions({}))
+    expect(options.enabled).not.toBe(false)
+    expect(options.path || '').toMatch(/sidepanel|index.html/i)
+  })
+
+  test('captures console errors and failed network calls', async () => {
+    await expect(panel.getByTestId('console-summary')).toContainText(/[1-9]\d* errors?/)
+    await panel.getByTestId('console-card').click()
+    await expect(panel.getByTestId('console-list')).toContainText('the card was declined by the bank')
+    await expect(panel.getByTestId('console-list')).toContainText('could not read the card token')
+    await expect(panel.getByTestId('network-summary')).toContainText(/failed/i)
+    await panel.getByTestId('network-card').click()
+    const network = panel.getByTestId('network-list')
+    await expect(network).toContainText('500')
+    await expect(network).toContainText('/api/checkout')
+    await expect(network).toContainText('404')
+    await expect(network).toContainText('/api/inventory')
+    await panel.getByTestId('browser-card').click()
+    await expect(panel.getByTestId('browser-card')).toContainText(/Chrome|Edge/)
+  })
+
+  test('records readable steps and masks passwords', async () => {
+    const secret = 'super-secret-cvc'
+    await demo.locator('#email').fill('ada@example.com')
+    await demo.locator('#email').blur()
+    await demo.locator('#cvc').fill(secret)
+    await demo.locator('#cvc').blur()
+    await demo.getByRole('button', { name: 'Try payment again' }).click()
+    const steps = panel.getByTestId('steps')
+    await expect.poll(async () => steps.inputValue()).toContain('ada@example.com')
+    await expect.poll(async () => steps.inputValue()).toContain('Try payment again')
+    await expect.poll(async () => steps.inputValue()).toContain('password')
+    await expect.poll(async () => steps.inputValue()).not.toContain(secret)
+    const high = panel.getByTestId('severity-high')
+    await high.click()
+    await expect(high).toHaveAttribute('aria-checked', 'true')
+    await expect(panel.getByTestId('severity-medium')).toHaveAttribute('aria-checked', 'false')
+    await expect(panel.getByTestId('severity-low')).toHaveAttribute('aria-checked', 'false')
+    await expect(panel.getByTestId('severity-critical')).toHaveAttribute('aria-checked', 'false')
+  })
+
+  test('builds a Markdown report and saves it locally', async () => {
+    const preview = panel.getByTestId('markdown-preview')
+    await expect.poll(async () => preview.textContent()).toContain('## Steps to reproduce')
+    await expect.poll(async () => preview.textContent()).toContain('## Expected')
+    await expect.poll(async () => preview.textContent()).toContain('## Actual')
+    await expect.poll(async () => preview.textContent()).toContain('## Console')
+    await expect.poll(async () => preview.textContent()).toContain('## Network')
+    await expect.poll(async () => preview.textContent()).toContain('Severity:** High')
+    await expect.poll(async () => preview.textContent()).toContain('the card was declined by the bank')
+    await expect.poll(async () => preview.textContent()).toContain('/api/checkout')
+    await expect.poll(async () => preview.textContent()).toContain('500')
+    await expect.poll(async () => preview.textContent()).toContain('ada@example.com')
+    await expect.poll(async () => preview.textContent()).not.toContain('super-secret-cvc')
+    fs.mkdirSync(artifactDir, { recursive: true })
+    await panel.screenshot({ path: path.join(artifactDir, 'peekaboo_side_panel.png'), fullPage: true })
+    await demo.screenshot({ path: path.join(artifactDir, 'example_shop_checkout.png'), fullPage: true })
+
+    const zipDownload = panel.waitForEvent('download')
+    await panel.getByRole('button', { name: 'Download ZIP' }).click()
+    const zip = await zipDownload
+    const zipPath = path.join(profile, 'report.zip')
+    await zip.saveAs(zipPath)
+    const packed = unzipSync(fs.readFileSync(zipPath))
+    const zippedMarkdown = strFromU8(packed['report.md'])
+    expect(zippedMarkdown).toContain('the card was declined by the bank')
+    expect(zippedMarkdown).not.toContain('super-secret-cvc')
+    expect(strFromU8(packed['network.json'])).toContain('/api/checkout')
+    expect(packed['console.json']).toBeTruthy()
+    expect(packed['environment.json']).toBeTruthy()
+
+    const pdfDownload = panel.waitForEvent('download')
+    await panel.getByRole('button', { name: 'Export PDF' }).click()
+    const pdf = await pdfDownload
+    const pdfPath = path.join(profile, 'report.pdf')
+    await pdf.saveAs(pdfPath)
+    expect(fs.readFileSync(pdfPath).subarray(0, 5).toString()).toBe('%PDF-')
+
+    await panel.getByRole('button', { name: 'Copy Markdown' }).click()
+    await expect(panel.getByRole('status').filter({ hasText: 'Copied Markdown' })).toBeVisible()
+    await panel.getByTestId('save-report').click()
+    await expect(panel.getByTestId('history')).toBeVisible()
+    await expect(panel.getByRole('heading', { name: /card was declined/i })).toBeVisible()
+    await panel.screenshot({ path: path.join(artifactDir, 'peekaboo_history.png'), fullPage: true })
+  })
+})

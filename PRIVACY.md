@@ -1,0 +1,43 @@
+# Privacy
+
+Peekaboo is local-first. A bug report is assembled in your browser and stored on your device. The extension does not include an account, a backend, or telemetry.
+
+## What stays on the device
+
+- Screenshots, full-page captures, and tab recordings
+- Annotation marks, including blur/redact regions
+- Console messages, uncaught errors, and unhandled promise rejections
+- Network metadata: method, URL, status, duration, and whether the response was 4xx/5xx or failed
+- Click, input, and navigation steps
+- The report fields you type (title, steps, expected, actual, severity)
+- Saved reports and the current draft, in IndexedDB for this extension
+- Recording preferences, in `chrome.storage.local`
+
+Copy, PDF, and ZIP actions download files to your computer. They do not upload those files.
+
+## What is not collected
+
+- No request or response bodies
+- No cookies, storage contents, or page passwords
+- No analytics, crash reports, or remote fonts
+- No calls to a Peekaboo server, because there isn't one
+
+Password fields, hidden fields, and inputs that look like card numbers or card security codes are recorded as "Entered a password in …" without the value. Query parameters whose names look like tokens, passwords, secrets, or session ids are stored as `REDACTED`. Usernames and passwords embedded in a URL are removed.
+
+## What is visible on the page
+
+On http and https pages, Peekaboo adds a hidden element (`#peekaboo-buffer`) that holds the console and network buffer so the side panel can read it. That element is not submitted anywhere. Page scripts share the JavaScript environment with the capture hook, which is required to see the page's own `console`, `fetch`, and `XMLHttpRequest` calls.
+
+## Permissions
+
+| Permission | Why |
+| --- | --- |
+| Host access to `http://*/*` and `https://*/*` | The capture hook has to be present when the page loads, on whatever site you are testing. |
+| `sidePanel` | The reporter UI lives next to the page. |
+| `activeTab` | Read and capture the tab you invoked Peekaboo on. |
+| `scripting` | Start capture on a tab that was already open when the extension was installed. |
+| `tabCapture` | Record that tab to a short WebM file. |
+| `storage` | Remember recording length and whether to keep only the latest clip. |
+| `unlimitedStorage` | Screenshots and short recordings can exceed the default extension quota. They still never leave the device. |
+
+Removing the extension deletes its IndexedDB database and extension storage.

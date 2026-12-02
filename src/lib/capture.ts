@@ -1,0 +1,126 @@
+import type { PageMetrics } from '../shared/types'
+
+const MAX_SLICES = 12
+const MAX_CANVAS_HEIGHT = 16384
+
+async function send<T>(tabId: number, message: unknown): Promise<T> {
+  return chrome.tabs.sendMessage(tabId, message) as Promise<T>
+}
+
+async function grab(windowId: number): Promise<string> {
+  let last: unknown
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    try {
+      const dataUrl = await chrome.tabs.captureVisibleTab(windowId, { format: 'png' })
+      if (dataUrl) return dataUrl
+    } catch (error) {
+      last = error
+      await wait(120)
+    }
+  }
+  const message = last instanceof Error ? last.message : 'Chrome did not return a screenshot'
+  if (/all_urls|activeTab/i.test(message)) {
+    throw new Error('Click the Peekaboo icon on this tab, then capture again.')
+  }
+  throw new Error(message)
+}
+
+export async function captureVisible(tab: chrome.tabs.Tab): Promise<Blob> {
+  if (tab.id == null || tab.windowId == null) throw new Error('Open a page to capture.')
+  await focusTab(tab)
+  const dataUrl = await grab(tab.windowId)
+  return fetch(dataUrl).then((response) => response.blob())
+}
+
+export async function captureFullPage(
+  tab: chrome.tabs.Tab,
+  onProgress: (done: number, total: number) => void,
+): Promise<{ blob: Blob; truncated: boolean }> {
+  if (tab.id == null || tab.windowId == null) throw new Error('Open a page to capture.')
+  await focusTab(tab)
+  const metrics = await send<PageMetrics>(tab.id, { type: 'peekaboo:metrics' })
+  const positions = slicePositions(metrics)
+  const slices: { y: number; dataUrl: string }[] = []
+  try {
+    for (let index = 0; index < positions.length; index += 1) {
+      onProgress(index + 1, positions.length)
+      await send(tab.id, {
+        type: 'peekaboo:scroll',
+        y: positions[index],
+        hideFixed: index > 0,
+      })
+      await wait(120)
+      slices.push({ y: positions[index], dataUrl: await grab(tab.windowId) })
+    }
+  } finally {
+    await send(tab.id, { type: 'peekaboo:restore-scroll' }).catch(() => undefined)
+  }
+  const truncated = metrics.scrollHeight > positions[positions.length - 1] + metrics.viewportHeight + 2
+  if (slices.length === 1) {
+    const blob = await fetch(slices[0].dataUrl).then((response) => response.blob())
+    return { blob, truncated }
+  }
+  const blob = await stitch(slices, metrics)
+  return { blob, truncated }
+}
+
+function slicePositions(metrics: PageMetrics): number[] {
+  const view = Math.max(1, metrics.viewportHeight)
+  const total = Math.max(view, metrics.scrollHeight)
+  if (total <= view + 2) return [0]
+  const positions: number[] = []
+  let y = 0
+  while (positions.length < MAX_SLICES - 1 && y + view < total - 1) {
+    positions.push(y)
+    y += view
+  }
+  const last = Math.max(0, total - view)
+  if (positions[positions.length - 1] !== last) positions.push(last)
+  return positions
+}
+
+async function stitch(slices: { y: number; dataUrl: string }[], metrics: PageMetrics): Promise<Blob> {
+  const images = await Promise.all(slices.map((slice) => load(slice.dataUrl)))
+  const first = images[0]
+  const scale = first.naturalHeight / Math.max(1, metrics.viewportHeight)
+  const cssHeight = Math.min(metrics.scrollHeight, Math.floor(MAX_CANVAS_HEIGHT / Math.max(scale, 0.1)))
+  const canvas = document.createElement('canvas')
+  canvas.width = first.naturalWidth
+  canvas.height = Math.max(1, Math.min(MAX_CANVAS_HEIGHT, Math.round(cssHeight * scale)))
+  const ctx = canvas.getContext('2d')
+  if (!ctx) throw new Error('Could not stitch the full-page screenshot')
+  images.forEach((image, index) => {
+    const y = Math.round(slices[index].y * scale)
+    if (y >= canvas.height) return
+    ctx.drawImage(image, 0, y)
+  })
+  const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png'))
+  if (!blob) throw new Error('Could not export the full-page screenshot')
+  return blob
+}
+
+function load(src: string): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
+    const image = new Image()
+    image.onload = () => resolve(image)
+    image.onerror = () => reject(new Error('Could not read a screenshot slice'))
+    image.src = src
+  })
+}
+
+async function focusTab(tab: chrome.tabs.Tab): Promise<void> {
+  if (tab.id == null) return
+  await chrome.tabs.update(tab.id, { active: true })
+  if (tab.windowId != null) {
+    await chrome.windows.update(tab.windowId, { focused: true }).catch(() => undefined)
+  }
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    const current = await chrome.tabs.get(tab.id)
+    if (current.active) return
+    await wait(40)
+  }
+}
+
+function wait(ms: number): Promise<void> {
+  return new Promise((resolve) => window.setTimeout(resolve, ms))
+}

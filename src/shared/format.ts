@@ -1,0 +1,108 @@
+import type { ConsoleEntry, Severity } from './types'
+
+export const SEVERITIES: Severity[] = ['low', 'medium', 'high', 'critical']
+
+export function severityLabel(severity: Severity): string {
+  return severity.charAt(0).toUpperCase() + severity.slice(1)
+}
+
+export function numberedSteps(value: string): string {
+  const lines = value
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .map((line) => line.replace(/^\d+[.)]\s*/, ''))
+  if (!lines.length) return ''
+  return lines.map((line, index) => `${index + 1}. ${line}`).join('\n')
+}
+
+export function stepsFromEntries(steps: { text: string }[]): string {
+  if (!steps.length) return ''
+  return steps.map((step, index) => `${index + 1}. ${step.text}`).join('\n')
+}
+
+export function formatStamp(timestamp: number): string {
+  return new Date(timestamp).toISOString().replace('T', ' ').slice(0, 16) + ' UTC'
+}
+
+export function slugify(value: string): string {
+  const slug = value
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 48)
+  return slug || 'report'
+}
+
+export function pageLabel(url: string | undefined): string {
+  if (!url) return 'No page selected'
+  try {
+    const parsed = new URL(url)
+    const path = parsed.pathname === '/' ? '' : parsed.pathname
+    const label = `${parsed.host}${path}`
+    return label.length > 52 ? `${label.slice(0, 50)}…` : label
+  } catch {
+    return url.slice(0, 52)
+  }
+}
+
+export function isWebUrl(url: string | undefined): boolean {
+  return !!url && /^https?:\/\//i.test(url)
+}
+
+export function errorCount(entries: ConsoleEntry[]): number {
+  return entries.filter((entry) => entry.level === 'error' || entry.level === 'rejection').length
+}
+
+export function failedCount(entries: { failed: boolean }[]): number {
+  return entries.filter((entry) => entry.failed).length
+}
+
+export function formatDuration(ms: number): string {
+  const total = Math.max(0, Math.floor(ms / 1000))
+  const minutes = Math.floor(total / 60)
+  const seconds = total % 60
+  return `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`
+}
+
+export function browserName(userAgent: string): string {
+  const edge = userAgent.match(/Edg\/([\d.]+)/)
+  if (edge) return `Edge ${edge[1]}`
+  const firefox = userAgent.match(/Firefox\/([\d.]+)/)
+  if (firefox) return `Firefox ${firefox[1]}`
+  const chrome = userAgent.match(/Chrome\/([\d.]+)/)
+  if (chrome) return `Chrome ${chrome[1]}`
+  const safari = userAgent.match(/Version\/([\d.]+).*Safari/)
+  if (safari) return `Safari ${safari[1]}`
+  return 'Browser'
+}
+
+export function platformName(userAgent: string, platform: string): string {
+  if (/Android/i.test(userAgent)) return 'Android'
+  if (/CrOS/i.test(userAgent)) return 'ChromeOS'
+  if (/iPhone|iPad|iOS/i.test(userAgent)) return 'iOS'
+  if (/Mac/i.test(platform) || /Mac OS/i.test(userAgent)) return 'macOS'
+  if (/Win/i.test(platform)) return 'Windows'
+  if (/Linux/i.test(platform)) return 'Linux'
+  return platform || 'Unknown OS'
+}
+
+export function uniqueName(base: string, ext: string, existing: string[]): string {
+  let name = `${base}.${ext}`
+  let index = 2
+  while (existing.includes(name)) {
+    name = `${base}-${index}.${ext}`
+    index += 1
+  }
+  return name
+}
+
+export function safeFileName(name: string): string {
+  return name.replace(/[^a-zA-Z0-9._-]+/g, '-')
+}
+
+export function clip(value: string, max: number): string {
+  const trimmed = value.replace(/\s+/g, ' ').trim()
+  if (trimmed.length <= max) return trimmed
+  return `${trimmed.slice(0, max - 1)}…`
+}

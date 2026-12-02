@@ -1,0 +1,303 @@
+import type { ConsoleEntry, EnvironmentInfo, HookState, NetworkEntry, PageMetrics, Snapshot, Step } from '../shared/types'
+import { browserName, platformName } from '../shared/format'
+
+const INSTALLED = '__peekabooContentInstalled__'
+
+function boot(): void {
+  const marker = globalThis as typeof globalThis & { [INSTALLED]?: boolean }
+  if (marker[INSTALLED]) return
+  marker[INSTALLED] = true
+
+  let steps: Step[] = []
+  const memory: HookState = { console: [], network: [], nav: [] }
+  let notifyTimer = 0
+
+  function notify(): void {
+    if (notifyTimer) return
+    notifyTimer = window.setTimeout(() => {
+      notifyTimer = 0
+      chrome.runtime.sendMessage({ type: 'peekaboo:updated' }).catch(() => undefined)
+    }, 160)
+  }
+
+  function addStep(text: string): void {
+    const cleaned = text.replace(/\s+/g, ' ').trim()
+    if (!cleaned) return
+    const last = steps[steps.length - 1]
+    if (last && last.text === cleaned && Date.now() - last.at < 2000) return
+    steps.push({ id: `${Date.now()}-${steps.length}`, text: cleaned.slice(0, 180), at: Date.now() })
+    if (steps.length > 60) {
+      const first = steps[0]
+      steps = [first, ...steps.slice(-59)]
+    }
+    notify()
+  }
+
+  function cap<T>(items: T[]): T[] {
+    return items.length > 200 ? items.slice(-200) : items
+  }
+
+  function readDom(): HookState | null {
+    const node = document.getElementById('peekaboo-buffer')
+    if (!node?.textContent) return null
+    try {
+      const parsed = JSON.parse(node.textContent) as HookState
+      if (!parsed || !Array.isArray(parsed.console) || !Array.isArray(parsed.network)) return null
+      return {
+        console: parsed.console,
+        network: parsed.network,
+        nav: Array.isArray(parsed.nav) ? parsed.nav : [],
+      }
+    } catch {
+      return null
+    }
+  }
+
+  function prefer<T>(primary: T[], fallback: T[] | undefined): T[] {
+    if (!fallback) return primary
+    return fallback.length > primary.length ? fallback : primary
+  }
+
+  const seenNav = new Set<string>()
+  function takeNav(rows: { url: string; at: number }[]): void {
+    for (const row of rows) {
+      const key = `${row.at}:${row.url}`
+      if (seenNav.has(key)) continue
+      seenNav.add(key)
+      addStep(`Navigated to ${row.url}`)
+    }
+  }
+
+  window.addEventListener('message', (event) => {
+    if (event.source !== window) return
+    const data = event.data as { source?: string; kind?: string; payload?: unknown } | null
+    if (!data || data.source !== 'peekaboo') return
+    if (data.kind === 'console') {
+      memory.console = cap([...memory.console, data.payload as ConsoleEntry])
+      notify()
+    } else if (data.kind === 'network') {
+      memory.network = cap([...memory.network, data.payload as NetworkEntry])
+      notify()
+    } else if (data.kind === 'nav') {
+      memory.nav = cap([...memory.nav, data.payload as { url: string; at: number }])
+      takeNav([data.payload as { url: string; at: number }])
+    } else if (data.kind === 'sync') {
+      const payload = data.payload as HookState
+      memory.console = payload.console ?? []
+      memory.network = payload.network ?? []
+      memory.nav = payload.nav ?? []
+      takeNav(memory.nav)
+      notify()
+    }
+  })
+
+  window.postMessage({ source: 'peekaboo', kind: 'request-sync' }, '*')
+
+  function environment(): EnvironmentInfo {
+    const uaData = (navigator as Navigator & { userAgentData?: { platform?: string } }).userAgentData
+    const platform = uaData?.platform || navigator.platform || ''
+    return {
+      userAgent: navigator.userAgent,
+      browser: browserName(navigator.userAgent),
+      platform: platformName(navigator.userAgent, platform),
+      language: navigator.language,
+      viewport: { width: window.innerWidth, height: window.innerHeight },
+      screen: { width: screen.width, height: screen.height },
+      devicePixelRatio: window.devicePixelRatio || 1,
+      timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || '',
+      url: location.href,
+      title: document.title,
+    }
+  }
+
+  function buildSnapshot(): Snapshot {
+    const dom = readDom()
+    if (dom) takeNav(dom.nav)
+    return {
+      url: location.href,
+      title: document.title,
+      steps,
+      console: prefer(memory.console, dom?.console),
+      network: prefer(memory.network, dom?.network),
+      environment: environment(),
+    }
+  }
+
+  function tidy(value: string): string {
+    return value.replace(/\s+/g, ' ').trim().slice(0, 80)
+  }
+
+  function labelFor(element: Element): string {
+    if (
+      element instanceof HTMLInputElement ||
+      element instanceof HTMLTextAreaElement ||
+      element instanceof HTMLSelectElement
+    ) {
+      const labels = element.labels
+      if (labels && labels.length > 0) {
+        const text = tidy(labels[0].innerText || labels[0].textContent || '')
+        if (text) return text
+      }
+    }
+    const aria = element.getAttribute('aria-label')
+    if (aria) return tidy(aria)
+    if (element.id) {
+      const explicit = document.querySelector(`label[for="${CSS.escape(element.id)}"]`)
+      const text = tidy(explicit?.textContent || '')
+      if (text) return text
+    }
+    const own = tidy((element as HTMLElement).innerText || element.textContent || '')
+    if (own) return own
+    if (element instanceof HTMLInputElement && element.placeholder) return tidy(element.placeholder)
+    if (element instanceof HTMLInputElement && element.name) return tidy(element.name)
+    if (element.id) return element.id
+    return element.tagName.toLowerCase()
+  }
+
+  function isSecret(element: HTMLElement): boolean {
+    if (!(element instanceof HTMLInputElement)) return false
+    const type = element.type.toLowerCase()
+    if (type === 'password' || type === 'hidden') return true
+    const autocomplete = (element.autocomplete || '').toLowerCase()
+    if (/password|cc-number|cc-csc|cc-exp/.test(autocomplete)) return true
+    const hint = `${element.name} ${element.id} ${element.getAttribute('aria-label') || ''}`.toLowerCase()
+    return /password|passwd|secret|cvc|cvv|cardnumber|card-number/.test(hint)
+  }
+
+  function onClick(event: MouseEvent): void {
+    const target = event.target
+    if (!(target instanceof Element)) return
+    const element = target.closest('button, a, [role="button"], summary')
+    if (!(element instanceof HTMLElement)) return
+    if (element.id === 'peekaboo-buffer') return
+    addStep(`Clicked "${labelFor(element)}"`)
+  }
+
+  function onChange(event: Event): void {
+    const element = event.target
+    if (!(element instanceof HTMLElement)) return
+    const label = labelFor(element)
+    if (isSecret(element)) {
+      addStep(`Entered a password in "${label}"`)
+      return
+    }
+    if (element instanceof HTMLInputElement && (element.type === 'checkbox' || element.type === 'radio')) {
+      addStep(`${element.checked ? 'Checked' : 'Unchecked'} "${label}"`)
+      return
+    }
+    if (element instanceof HTMLSelectElement) {
+      const selected = element.selectedOptions[0]?.text || element.value
+      if (selected) addStep(`Selected "${tidy(selected)}" in "${label}"`)
+      return
+    }
+    if (element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement) {
+      const value = tidy(element.value)
+      if (!value) return
+      addStep(`Entered "${value}" in "${label}"`)
+    }
+  }
+
+  document.addEventListener('click', onClick, true)
+  document.addEventListener('change', onChange, true)
+
+  const opened = () => addStep(`Opened "${document.title || location.pathname || location.href}"`)
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', opened, { once: true })
+  else opened()
+
+  let savedScroll: { x: number; y: number; behavior: string } | null = null
+
+  function freezeFixed(): void {
+    if (!document.body) return
+    const viewportHeight = window.innerHeight
+    const viewportWidth = window.innerWidth
+    for (const node of document.body.querySelectorAll<HTMLElement>('*')) {
+      const position = getComputedStyle(node).position
+      if (position !== 'fixed' && position !== 'sticky') continue
+      const rect = node.getBoundingClientRect()
+      if (rect.width > viewportWidth * 0.9 && rect.height > viewportHeight * 0.6) continue
+      node.dataset.peekabooFreeze = '1'
+    }
+    if (!document.getElementById('peekaboo-freeze-style')) {
+      const style = document.createElement('style')
+      style.id = 'peekaboo-freeze-style'
+      style.textContent = '[data-peekaboo-freeze="1"]{visibility:hidden !important}'
+      document.documentElement.appendChild(style)
+    }
+  }
+
+  function unfreeze(): void {
+    document.querySelectorAll<HTMLElement>('[data-peekaboo-freeze]').forEach((node) => {
+      delete node.dataset.peekabooFreeze
+    })
+    document.getElementById('peekaboo-freeze-style')?.remove()
+  }
+
+  function metrics(): PageMetrics {
+    const root = document.documentElement
+    return {
+      scrollWidth: root.scrollWidth,
+      scrollHeight: Math.max(root.scrollHeight, document.body?.scrollHeight || 0),
+      viewportWidth: window.innerWidth,
+      viewportHeight: window.innerHeight,
+      devicePixelRatio: window.devicePixelRatio || 1,
+    }
+  }
+
+  function clearAll(): void {
+    steps = []
+    memory.console = []
+    memory.network = []
+    memory.nav = []
+    seenNav.clear()
+    document.dispatchEvent(new CustomEvent('peekaboo-clear'))
+    const node = document.getElementById('peekaboo-buffer')
+    if (node) node.textContent = '{"console":[],"network":[],"nav":[]}'
+    notify()
+  }
+
+  chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+    const msg = message as { type?: string; y?: number; hideFixed?: boolean }
+    if (!msg.type?.startsWith('peekaboo:')) return undefined
+    if (msg.type === 'peekaboo:get-snapshot') {
+      sendResponse(buildSnapshot())
+      return true
+    }
+    if (msg.type === 'peekaboo:clear') {
+      clearAll()
+      sendResponse({ ok: true })
+      return true
+    }
+    if (msg.type === 'peekaboo:metrics') {
+      sendResponse(metrics())
+      return true
+    }
+    if (msg.type === 'peekaboo:scroll') {
+      if (!savedScroll) {
+        savedScroll = {
+          x: window.scrollX,
+          y: window.scrollY,
+          behavior: document.documentElement.style.scrollBehavior,
+        }
+        document.documentElement.style.scrollBehavior = 'auto'
+      }
+      if (msg.hideFixed) freezeFixed()
+      else unfreeze()
+      window.scrollTo(0, msg.y ?? 0)
+      window.setTimeout(() => sendResponse({ ok: true }), 80)
+      return true
+    }
+    if (msg.type === 'peekaboo:restore-scroll') {
+      unfreeze()
+      if (savedScroll) {
+        window.scrollTo(savedScroll.x, savedScroll.y)
+        document.documentElement.style.scrollBehavior = savedScroll.behavior
+        savedScroll = null
+      }
+      sendResponse({ ok: true })
+      return true
+    }
+    return undefined
+  })
+}
+
+boot()
