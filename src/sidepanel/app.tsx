@@ -403,8 +403,8 @@ export function App() {
       }
       return
     }
-    setRecording(true)
-    setElapsed(0)
+    if (progress) return
+    setProgress('Choose this tab in the Chrome window that opened.')
     try {
       const { recordTab } = await import('./recording')
       const handle = await recordTab(tab, {
@@ -420,9 +420,12 @@ export function App() {
         },
       })
       recorderRef.current = handle
+      setElapsed(0)
+      setRecording(true)
     } catch (error) {
-      setRecording(false)
       toast(error instanceof Error ? error.message : 'Could not record this tab')
+    } finally {
+      setProgress('')
     }
   }
 

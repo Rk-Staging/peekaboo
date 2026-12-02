@@ -140,16 +140,35 @@ async function openTabStream(tabId: number): Promise<MediaStream> {
   try {
     return await openStream(await mediaStreamId(tabId))
   } catch {
-    try {
-      return await navigator.mediaDevices.getDisplayMedia({
-        video: { frameRate: 15, displaySurface: 'browser' } as MediaTrackConstraints,
-        audio: true,
-        preferCurrentTab: false,
-        selfBrowserSurface: 'exclude',
-      } as DisplayMediaStreamOptions)
-    } catch {
-      throw new Error('Recording needs a tab. Pick this tab in the Chrome window that opens, or click the Peekaboo icon on it.')
+    return pickTab()
+  }
+}
+
+const PICKER_TIMEOUT_MS = 60_000
+
+/** Chrome's tab picker. Cancel and a 60 s wait both end with a clear message. */
+async function pickTab(): Promise<MediaStream> {
+  const request = navigator.mediaDevices.getDisplayMedia({
+    video: { frameRate: 15, displaySurface: 'browser' } as MediaTrackConstraints,
+    audio: true,
+    preferCurrentTab: false,
+    selfBrowserSurface: 'exclude',
+  } as DisplayMediaStreamOptions)
+  let timer = 0
+  const timeout = new Promise<never>((_, reject) => {
+    timer = window.setTimeout(() => reject(new Error('timeout')), PICKER_TIMEOUT_MS)
+  })
+  try {
+    return await Promise.race([request, timeout])
+  } catch (error) {
+    // A stream that arrives after the timeout must not keep recording.
+    void request.then((late) => late.getTracks().forEach((track) => track.stop())).catch(() => undefined)
+    if (error instanceof Error && error.message === 'timeout') {
+      throw new Error('No tab was chosen. Press Record again and pick a tab, or click the Peekaboo icon on this tab.')
     }
+    throw new Error('Recording cancelled. Press Record again and pick a tab, or click the Peekaboo icon on this tab.')
+  } finally {
+    window.clearTimeout(timer)
   }
 }
 
