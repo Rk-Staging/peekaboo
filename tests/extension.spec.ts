@@ -186,4 +186,28 @@ test.describe.serial('Peekaboo panel', () => {
     const objects = doc.context.enumerateIndirectObjects().map(([, object]) => String(object))
     expect(objects.some((text) => /NotoSans/.test(text))).toBe(true)
   })
+
+  test('screenshot without permission explains what to do', async () => {
+    await panel.reload()
+    await panel.evaluate(() => {
+      const fail = () => Promise.reject(new Error("Either the '<all_urls>' or 'activeTab' permission is required."))
+      chrome.tabs.captureVisibleTab = fail as unknown as typeof chrome.tabs.captureVisibleTab
+      chrome.permissions.request = (() => Promise.resolve(false)) as unknown as typeof chrome.permissions.request
+    })
+    await panel.getByRole('button', { name: 'Screenshot' }).click()
+    await expect(panel.getByRole('status').filter({ hasText: 'needs your OK' })).toBeVisible()
+    await expect(panel.getByTestId('thumbnails').getByRole('button', { name: /Select screenshot/ })).toHaveCount(0)
+  })
+
+  test('cancelled recording shows no timer and the button recovers', async () => {
+    await panel.reload()
+    await panel.evaluate(() => {
+      chrome.tabCapture.getMediaStreamId = (() => Promise.reject(new Error('activeTab not invoked'))) as unknown as typeof chrome.tabCapture.getMediaStreamId
+      navigator.mediaDevices.getDisplayMedia = () => Promise.reject(new DOMException('cancelled', 'NotAllowedError'))
+    })
+    await panel.getByRole('button', { name: 'Record' }).click()
+    await expect(panel.getByRole('status').filter({ hasText: 'Recording cancelled' })).toBeVisible()
+    await expect(panel.getByTestId('capture-status')).toHaveCount(0)
+    await expect(panel.getByRole('button', { name: 'Record' })).toBeVisible()
+  })
 })
