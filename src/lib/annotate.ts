@@ -21,6 +21,7 @@ export function paintShapes(
   shapes: Shape[],
 ): void {
   ctx.clearRect(0, 0, width, height)
+  ctx.imageSmoothingQuality = 'high'
   ctx.drawImage(image, 0, 0, width, height)
   for (const shape of shapes) drawShape(ctx, shape, width, height)
 }
