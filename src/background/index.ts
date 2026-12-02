@@ -2,7 +2,17 @@ chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => 
 
 chrome.runtime.onInstalled.addListener(() => {
   chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => undefined)
+  void injectIntoOpenTabs()
 })
+
+// Tabs opened before install or update have no hook. Start capture there now.
+// Both scripts guard against running twice. Errors-before-install are not recoverable.
+async function injectIntoOpenTabs(): Promise<void> {
+  const tabs = await chrome.tabs.query({ url: ['http://*/*', 'https://*/*'] })
+  await Promise.all(
+    tabs.map((tab) => (tab.id == null || tab.discarded ? undefined : injectCapture(tab.id).catch(() => undefined))),
+  )
+}
 
 type ContentScript = {
   js?: string[]
