@@ -36,7 +36,7 @@ On http and https pages, Peekaboo adds a hidden element (`#peekaboo-buffer`) tha
 | `sidePanel` | The reporter UI lives next to the page. |
 | `activeTab` | Read and capture the tab you invoked Peekaboo on. |
 | `scripting` | Start capture on a tab that was already open when the extension was installed. |
-| `tabCapture` | Record that tab to a short WebM file. |
+| `tabCapture` | Record that tab to a short WebM file. If you did not click the Peekaboo icon on that tab, Chrome's own tab picker is used instead. No new permission is needed. |
 | `storage` | Remember recording length and whether to keep only the latest clip. |
 | `unlimitedStorage` | Screenshots and short recordings can exceed the default extension quota. They still never leave the device. |
 

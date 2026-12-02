@@ -27,8 +27,7 @@ export async function recordTab(tab: chrome.tabs.Tab, options: RecordOptions): P
   if (tab.windowId != null) {
     await chrome.windows.update(tab.windowId, { focused: true }).catch(() => undefined)
   }
-  const streamId = await mediaStreamId(tab.id)
-  const stream = await openStream(streamId)
+  const stream = await openTabStream(tab.id)
   const mimeType = MediaRecorder.isTypeSupported('video/webm;codecs=vp8,opus')
     ? 'video/webm;codecs=vp8,opus'
     : MediaRecorder.isTypeSupported('video/webm;codecs=vp8')
@@ -130,6 +129,28 @@ function stopRecorder(recorder: MediaRecorder, chunks: Blob[]): Promise<Blob> {
     }
     recorder.stop()
   })
+}
+
+/**
+ * Chrome only hands out a tab stream for the tab where the toolbar icon was
+ * clicked (activeTab). For any other tab, fall back to Chrome's own tab picker
+ * (getDisplayMedia). No extra permission is needed and nothing leaves the device.
+ */
+async function openTabStream(tabId: number): Promise<MediaStream> {
+  try {
+    return await openStream(await mediaStreamId(tabId))
+  } catch {
+    try {
+      return await navigator.mediaDevices.getDisplayMedia({
+        video: { frameRate: 15, displaySurface: 'browser' } as MediaTrackConstraints,
+        audio: true,
+        preferCurrentTab: false,
+        selfBrowserSurface: 'exclude',
+      } as DisplayMediaStreamOptions)
+    } catch {
+      throw new Error('Recording needs a tab. Pick this tab in the Chrome window that opens, or click the Peekaboo icon on it.')
+    }
+  }
 }
 
 async function mediaStreamId(tabId: number): Promise<string> {
