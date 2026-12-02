@@ -1,4 +1,6 @@
 import { PDFDocument, StandardFonts, rgb, type PDFFont, type PDFPage, type PDFImage } from 'pdf-lib'
+import fontkit from '@pdf-lib/fontkit'
+import devanagariUrl from '@fontsource/noto-sans-devanagari/files/noto-sans-devanagari-devanagari-400-normal.woff?url'
 import type { ReportInput } from '../shared/types'
 import { severityLabel } from '../shared/format'
 
@@ -14,10 +16,38 @@ function pdfSafe(value: string): string {
     .replace(/[–—]/g, '-')
     .replace(/\u00d7/g, 'x')
     .replace(/\u00a0/g, ' ')
-    .replace(/[^\n\r\t\x20-\x7E]/g, '?')
+    .replace(/[^\n\r\t\x20-\x7E\u0900-\u097F\u200C\u200D]/g, '?')
 }
 
-function wrapLine(text: string, font: PDFFont, size: number, maxWidth: number): string[] {
+// A face draws Latin text with a standard font and Devanagari (Hindi, Marathi)
+// with an embedded Noto font. shortcut: other scripts (CJK, Arabic) still print '?'.
+type Face = { latin: PDFFont; deva: PDFFont | null }
+const DEVA = /([\u0900-\u097F\u200C\u200D]+)/
+
+function runs(text: string, face: Face): { text: string; font: PDFFont }[] {
+  return text
+    .split(DEVA)
+    .filter(Boolean)
+    .map((part, index) =>
+      index % 2 === 1 && face.deva
+        ? { text: part, font: face.deva }
+        : { text: part.replace(/[\u0900-\u097F\u200C\u200D]/g, '?'), font: face.latin },
+    )
+}
+
+function widthOf(text: string, face: Face, size: number): number {
+  return runs(text, face).reduce((sum, run) => sum + run.font.widthOfTextAtSize(run.text, size), 0)
+}
+
+function drawText(page: PDFPage, text: string, face: Face, x: number, y: number, size: number, color: ReturnType<typeof rgb>): void {
+  let cursorX = x
+  for (const run of runs(text, face)) {
+    page.drawText(run.text, { x: cursorX, y, size, font: run.font, color })
+    cursorX += run.font.widthOfTextAtSize(run.text, size)
+  }
+}
+
+function wrapLine(text: string, font: Face, size: number, maxWidth: number): string[] {
   const paragraphs = pdfSafe(text).split(/\n/)
   const lines: string[] = []
   for (const paragraph of paragraphs) {
@@ -29,15 +59,15 @@ function wrapLine(text: string, font: PDFFont, size: number, maxWidth: number): 
     let line = ''
     for (const word of words) {
       const next = line ? `${line} ${word}` : word
-      if (font.widthOfTextAtSize(next, size) <= maxWidth) {
+      if (widthOf(next, font, size) <= maxWidth) {
         line = next
         continue
       }
       if (line) lines.push(line)
-      if (font.widthOfTextAtSize(word, size) > maxWidth) {
+      if (widthOf(word, font, size) > maxWidth) {
         let chunk = ''
         for (const character of word) {
-          if (font.widthOfTextAtSize(chunk + character, size) > maxWidth && chunk) {
+          if (widthOf(chunk + character, font, size) > maxWidth && chunk) {
             lines.push(chunk)
             chunk = character
           } else {
@@ -62,8 +92,14 @@ export async function buildPdf(
   doc.setTitle(pdfSafe(input.title || 'Peekaboo report'))
   doc.setAuthor('Peekaboo')
   doc.setCreator('Peekaboo')
-  const font = await doc.embedFont(StandardFonts.Helvetica)
-  const bold = await doc.embedFont(StandardFonts.HelveticaBold)
+  let deva: PDFFont | null = null
+  if (DEVA.test(JSON.stringify(input))) {
+    doc.registerFontkit(fontkit)
+    const bytes = await fetch(devanagariUrl).then((response) => response.arrayBuffer())
+    deva = await doc.embedFont(bytes, { subset: true })
+  }
+  const font: Face = { latin: await doc.embedFont(StandardFonts.Helvetica), deva }
+  const bold: Face = { latin: await doc.embedFont(StandardFonts.HelveticaBold), deva }
 
   let page = doc.addPage([PAGE_WIDTH, PAGE_HEIGHT])
   let cursor = PAGE_HEIGHT - MARGIN
@@ -77,12 +113,12 @@ export async function buildPdf(
     if (cursor - height < MARGIN) newPage()
   }
 
-  const drawLines = (text: string, size: number, face: PDFFont = font, color = rgb(0.12, 0.14, 0.2), gap = 3) => {
+  const drawLines = (text: string, size: number, face: Face = font, color = rgb(0.12, 0.14, 0.2), gap = 3) => {
     const lines = wrapLine(text, face, size, PAGE_WIDTH - MARGIN * 2)
     for (const line of lines) {
       ensure(size + gap)
       if (line) {
-        page.drawText(line, { x: MARGIN, y: cursor - size, size, font: face, color })
+        drawText(page, line, face, MARGIN, cursor - size, size, color)
       }
       cursor -= size + gap
     }
@@ -95,13 +131,7 @@ export async function buildPdf(
     height: 34,
     color: rgb(0.427, 0.302, 1),
   })
-  page.drawText('Peekaboo', {
-    x: MARGIN,
-    y: PAGE_HEIGHT - 22,
-    size: 13,
-    font: bold,
-    color: rgb(1, 1, 1),
-  })
+  drawText(page, 'Peekaboo', bold, MARGIN, PAGE_HEIGHT - 22, 13, rgb(1, 1, 1))
   cursor = PAGE_HEIGHT - 56
 
   drawLines(input.title || 'Untitled bug', 18, bold, rgb(0.1, 0.12, 0.18), 8)
