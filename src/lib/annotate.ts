@@ -176,20 +176,24 @@ export async function flattenImage(url: string, shapes: Shape[]): Promise<Blob> 
   return blob
 }
 
-/** Re-encode an image as JPEG for the PDF. Screenshots have no transparency, and JPEG is far smaller. */
+// The PDF page is only ~500 pt wide, so wider images are wasted bytes. The ZIP keeps the full PNG.
+const PDF_MAX_WIDTH = 1000
+
+/** Re-encode an image as JPEG for the PDF, at most PDF_MAX_WIDTH wide. Screenshots have no transparency, and JPEG is far smaller. */
 export async function toJpegBytes(blob: Blob): Promise<Uint8Array> {
   const url = URL.createObjectURL(blob)
   try {
     const image = await loadImage(url)
     const canvas = document.createElement('canvas')
-    canvas.width = image.naturalWidth
-    canvas.height = image.naturalHeight
+    const shrink = Math.min(1, PDF_MAX_WIDTH / image.naturalWidth)
+    canvas.width = Math.round(image.naturalWidth * shrink)
+    canvas.height = Math.max(1, Math.round(image.naturalHeight * shrink))
     const ctx = canvas.getContext('2d')
     if (!ctx) throw new Error('Could not draw the screenshot')
     ctx.fillStyle = '#fff'
     ctx.fillRect(0, 0, canvas.width, canvas.height)
-    ctx.drawImage(image, 0, 0)
-    const jpeg = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.85))
+    ctx.drawImage(image, 0, 0, canvas.width, canvas.height)
+    const jpeg = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.7))
     if (!jpeg) throw new Error('Could not compress the screenshot')
     return new Uint8Array(await jpeg.arrayBuffer())
   } finally {
