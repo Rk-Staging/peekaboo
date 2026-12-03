@@ -197,6 +197,8 @@ test.describe.serial('Peekaboo panel', () => {
     await panel.getByRole('button', { name: 'Screenshot' }).click()
     await expect(panel.getByRole('status').filter({ hasText: 'needs your OK' })).toBeVisible()
     await expect(panel.getByTestId('thumbnails').getByRole('button', { name: /Select screenshot/ })).toHaveCount(0)
+    await expect(panel.getByRole('button', { name: 'Screenshot' })).toBeEnabled()
+    await expect(panel.getByRole('button', { name: 'Full page' })).toBeEnabled()
   })
 
   test('cancelled recording shows no timer and the button recovers', async () => {

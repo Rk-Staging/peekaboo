@@ -23,7 +23,9 @@ async function grab(windowId: number): Promise<string> {
   const message = last instanceof Error ? last.message : 'Chrome did not return a screenshot'
   if (/all_urls|activeTab/i.test(message)) {
     // Not allowed on this tab yet. Ask once, from the user's click, for the optional permission.
-    const granted = await chrome.permissions.request({ origins: ['<all_urls>'] }).catch(() => false)
+    // The buttons stay off while the prompt is open, so never wait on it for more than 30 s.
+    const answer = chrome.permissions.request({ origins: ['<all_urls>'] }).catch(() => false)
+    const granted = await Promise.race([answer, wait(30_000).then(() => false)])
     if (granted) return chrome.tabs.captureVisibleTab(windowId, { format: 'png' })
     throw new Error('Peekaboo needs your OK to capture this tab. Press the button again and choose Allow, or click the Peekaboo icon on this tab.')
   }
