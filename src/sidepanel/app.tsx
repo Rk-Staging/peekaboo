@@ -15,7 +15,7 @@ import {
   uniqueName,
 } from '../shared/format'
 import { buildMarkdown } from '../shared/markdown'
-import { flattenImage } from '../lib/annotate'
+import { flattenImage, toJpegBytes } from '../lib/annotate'
 import {
   deleteMedia,
   deleteReport,
@@ -383,7 +383,7 @@ export function App() {
         result.truncated
           ? 'Captured the top of a long page'
           : result.blobs.length > 1
-            ? Full page captured in  parts
+            ? `Full page captured in ${result.blobs.length} parts`
             : 'Full page captured',
       )
     } catch (error) {
@@ -490,7 +490,8 @@ export function App() {
       const images = []
       for (const file of files) {
         if (!file.mime.startsWith('image/')) continue
-        images.push({ name: file.name, bytes: new Uint8Array(await file.blob.arrayBuffer()) })
+        const bytes = await toJpegBytes(file.blob).catch(async () => new Uint8Array(await file.blob.arrayBuffer()))
+        images.push({ name: file.name, bytes })
       }
       const bytes = await buildPdf(input, images)
       downloadBytes(bytes, 'application/pdf', `peekaboo-${slugify(input.title)}.pdf`)
