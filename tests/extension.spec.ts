@@ -210,4 +210,21 @@ test.describe.serial('Peekaboo panel', () => {
     await expect(panel.getByTestId('capture-status')).toHaveCount(0)
     await expect(panel.getByRole('button', { name: 'Record' })).toBeVisible()
   })
+
+  test('PDF exports with Hindi in title, steps, console and network', async () => {
+    await demo.evaluate(() => {
+      console.error('नमस्ते दुनिया: भुगतान विफल')
+      void fetch('/api/नमस्ते').catch(() => undefined)
+    })
+    await panel.reload()
+    await expect.poll(async () => panel.getByTestId('console-summary').textContent()).toMatch(/[1-9]\d* errors?/)
+    await panel.getByTestId('title').fill('भुगतान विफल हुआ')
+    await panel.getByTestId('steps').fill('1. चेकआउट खोला\n2. भुगतान दबाया')
+    const download = panel.waitForEvent('download')
+    await panel.getByRole('button', { name: 'Export PDF' }).click()
+    const pdfPath = path.join(profile, 'hindi-all.pdf')
+    await (await download).saveAs(pdfPath)
+    const doc = await PDFDocument.load(fs.readFileSync(pdfPath))
+    expect(doc.getPageCount()).toBeGreaterThan(0)
+  })
 })

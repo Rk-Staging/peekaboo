@@ -94,6 +94,8 @@ export async function buildPdf(
   let deva: PDFFont | null = null
   if (DEVA.test(JSON.stringify(input))) {
     // Loaded only for reports with Devanagari text, so other exports stay light.
+    // fontkit's Indic shaping was compiled with generators that expect this global.
+    await import('regenerator-runtime/runtime')
     const { default: fontkit } = await import('@pdf-lib/fontkit')
     doc.registerFontkit(fontkit)
     const bytes = await fetch(devanagariUrl).then((response) => response.arrayBuffer())
