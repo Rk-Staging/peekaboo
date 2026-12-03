@@ -192,8 +192,30 @@ function installPeekabooHook(): void {
     )
   }
 
+  // Per-XHR hook. Listeners are added in open(), before the page (jQuery etc.) attaches its own
+  // handlers, so they run first. The result is pushed at readyState 4 with the real status, because a
+  // page handler may call abort() or open() (reuse) there, which resets status to 0 and can skip loadend.
+  type XhrCall = { method: string; url: string; started: number; done: boolean }
+  type XhrState = { method: string; url: string; call: XhrCall | null; listening: boolean }
+  const xhrStates = new WeakMap<XMLHttpRequest, XhrState>()
   const originalOpen = XMLHttpRequest.prototype.open
   const originalSend = XMLHttpRequest.prototype.send
+  function finishXhr(call: XhrCall, status: number, failed: boolean): void {
+    if (call.done) return
+    call.done = true
+    try {
+      pushNetwork({
+        method: call.method,
+        url: call.url,
+        status,
+        duration: Math.round(performance.now() - call.started),
+        failed,
+        kind: 'xhr',
+      })
+    } catch {
+      /* ignore */
+    }
+  }
   XMLHttpRequest.prototype.open = function (
     method: string,
     url: string | URL,
@@ -201,32 +223,44 @@ function installPeekabooHook(): void {
     username?: string | null,
     password?: string | null,
   ) {
-    ;(this as XMLHttpRequest & { __peekaboo?: { method: string; url: string } }).__peekaboo = {
-      method: String(method || 'GET').toUpperCase(),
-      url: redactUrl(String(url)),
+    try {
+      let state = xhrStates.get(this)
+      if (!state) {
+        state = { method: '', url: '', call: null, listening: false }
+        xhrStates.set(this, state)
+      }
+      state.method = String(method || 'GET').toUpperCase()
+      state.url = redactUrl(String(url))
+      if (!state.listening) {
+        state.listening = true
+        const st = state
+        const xhr = this
+        xhr.addEventListener('readystatechange', () => {
+          if (xhr.readyState !== 4 || !st.call) return
+          const status = xhr.status
+          // status 0 at readyState 4 means error/abort/timeout: wait for that event below
+          if (status > 0) finishXhr(st.call, status, status >= 400)
+        })
+        for (const name of ['error', 'abort', 'timeout']) {
+          xhr.addEventListener(name, () => {
+            if (st.call) finishXhr(st.call, xhr.status, true)
+          })
+        }
+        // loadend with status 0 and no error event is not a failure we can prove: record it as status 0, not failed
+        xhr.addEventListener('loadend', () => {
+          if (st.call) finishXhr(st.call, xhr.status, xhr.status >= 400)
+        })
+      }
+    } catch {
+      /* ignore */
     }
     return originalOpen.call(this, method, url, async ?? true, username, password)
   }
   XMLHttpRequest.prototype.send = function (body?: Document | XMLHttpRequestBodyInit | null) {
-    const started = performance.now()
-    const meta = (this as XMLHttpRequest & { __peekaboo?: { method: string; url: string } }).__peekaboo
-    this.addEventListener('loadend', () => {
-      try {
-        pushNetwork({
-          method: meta?.method || 'GET',
-          url: meta?.url || '',
-          status: this.status,
-          duration: Math.round(performance.now() - started),
-          failed: this.status === 0 || this.status >= 400,
-          kind: 'xhr',
-        })
-      } catch {
-        /* ignore */
-      }
-    })
+    const state = xhrStates.get(this)
+    if (state) state.call = { method: state.method || 'GET', url: state.url, started: performance.now(), done: false }
     return originalSend.call(this, body)
   }
-
   const originalPush = history.pushState.bind(history)
   const originalReplace = history.replaceState.bind(history)
   history.pushState = function (...args: Parameters<History['pushState']>) {

@@ -229,4 +229,58 @@ test.describe.serial('Peekaboo panel', () => {
     const doc = await PDFDocument.load(fs.readFileSync(pdfPath))
     expect(doc.getPageCount()).toBeGreaterThan(0)
   })
+
+  test('XHR status is recorded correctly for jQuery-style and onload pages', async () => {
+    const base = 'http://127.0.0.1:8731'
+    await context.route(`${base}/xhr-test*`, (route) =>
+      route.fulfill({ contentType: 'text/html', body: '<!doctype html><title>xhr</title><body>xhr</body>' }),
+    )
+    await context.route(`${base}/xhr-api/**`, (route) => {
+      const name = new URL(route.request().url()).pathname
+      if (name.endsWith('/fail')) return route.abort()
+      if (name.endsWith('/missing')) return route.fulfill({ status: 404, body: 'nope' })
+      return route.fulfill({ status: 200, contentType: 'application/json', body: '{"ok":true}' })
+    })
+    const page = await context.newPage()
+    await page.goto(`${base}/xhr-test`)
+    await page.evaluate(async () => {
+      const wait = (ms: number) => new Promise((r) => setTimeout(r, ms))
+      // jQuery-style: onreadystatechange assigned after open(), handler aborts after completion.
+      const jq = (method: string, url: string) =>
+        new Promise<void>((resolve) => {
+          const xhr = new XMLHttpRequest()
+          xhr.open(method, url, true)
+          xhr.onreadystatechange = () => {
+            if (xhr.readyState === 4) {
+              xhr.onreadystatechange = null
+              xhr.abort()
+              resolve()
+            }
+          }
+          xhr.send(method === 'POST' ? 'a=1' : null)
+        })
+      await jq('GET', '/xhr-api/get')
+      await jq('POST', '/xhr-api/post')
+      await jq('GET', '/xhr-api/missing')
+      await jq('GET', '/xhr-api/fail')
+      await new Promise<void>((resolve) => {
+        const xhr = new XMLHttpRequest()
+        xhr.onload = () => {
+          xhr.open('GET', '/xhr-api/reuse') // page reuses the object inside onload
+          resolve()
+        }
+        xhr.open('GET', '/xhr-api/onload')
+        xhr.send()
+      })
+      await wait(300)
+    })
+    const state = await page.evaluate(() => JSON.parse(document.getElementById('peekaboo-buffer')!.textContent || '{}'))
+    const byUrl = (part: string) => state.network.find((n: { url: string }) => n.url.includes(part))
+    expect(byUrl('/xhr-api/get')).toMatchObject({ method: 'GET', status: 200, failed: false })
+    expect(byUrl('/xhr-api/post')).toMatchObject({ method: 'POST', status: 200, failed: false })
+    expect(byUrl('/xhr-api/missing')).toMatchObject({ status: 404, failed: true })
+    expect(byUrl('/xhr-api/fail')).toMatchObject({ status: 0, failed: true })
+    expect(byUrl('/xhr-api/onload')).toMatchObject({ status: 200, failed: false })
+    await page.close()
+  })
 })
