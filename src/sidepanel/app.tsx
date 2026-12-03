@@ -378,8 +378,14 @@ export function App() {
     setProgress('Preparing full page…')
     try {
       const result = await captureFullPage(tab, (done, total) => setProgress(`Capturing ${done} of ${total}`))
-      await rememberImage('fullpage', result.blob)
-      toast(result.truncated ? 'Captured the top of a long page' : 'Full page captured')
+      for (const blob of result.blobs) await rememberImage('fullpage', blob)
+      toast(
+        result.truncated
+          ? 'Captured the top of a long page'
+          : result.blobs.length > 1
+            ? Full page captured in  parts
+            : 'Full page captured',
+      )
     } catch (error) {
       toast(error instanceof Error ? error.message : 'Could not capture the full page')
     } finally {

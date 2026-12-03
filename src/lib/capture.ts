@@ -1,7 +1,8 @@
 import type { PageMetrics } from '../shared/types'
 
 const MAX_SLICES = 40
-const MAX_CANVAS_HEIGHT = 16384
+// Pages taller than this (device pixels) are cut into several full-width images so text stays readable.
+const PART_HEIGHT = 8000
 
 async function send<T>(tabId: number, message: unknown): Promise<T> {
   return chrome.tabs.sendMessage(tabId, message) as Promise<T>
@@ -39,7 +40,7 @@ export async function captureVisible(tab: chrome.tabs.Tab): Promise<Blob> {
 export async function captureFullPage(
   tab: chrome.tabs.Tab,
   onProgress: (done: number, total: number) => void,
-): Promise<{ blob: Blob; truncated: boolean }> {
+): Promise<{ blobs: Blob[]; truncated: boolean }> {
   if (tab.id == null || tab.windowId == null) throw new Error('Open a page to capture.')
   await focusTab(tab)
   const metrics = await send<PageMetrics>(tab.id, { type: 'peekaboo:metrics' })
@@ -62,10 +63,9 @@ export async function captureFullPage(
   const truncated = metrics.scrollHeight > positions[positions.length - 1] + metrics.viewportHeight + 2
   if (slices.length === 1) {
     const blob = await fetch(slices[0].dataUrl).then((response) => response.blob())
-    return { blob, truncated }
+    return { blobs: [blob], truncated }
   }
-  const blob = await stitch(slices, metrics)
-  return { blob, truncated }
+  return { blobs: await stitch(slices, metrics), truncated }
 }
 
 function slicePositions(metrics: PageMetrics): number[] {
@@ -83,28 +83,30 @@ function slicePositions(metrics: PageMetrics): number[] {
   return positions
 }
 
-async function stitch(slices: { y: number; dataUrl: string }[], metrics: PageMetrics): Promise<Blob> {
+async function stitch(slices: { y: number; dataUrl: string }[], metrics: PageMetrics): Promise<Blob[]> {
   const images = await Promise.all(slices.map((slice) => load(slice.dataUrl)))
   const first = images[0]
   const scale = first.naturalHeight / Math.max(1, metrics.viewportHeight)
-  // Very tall pages are scaled down to fit the canvas limit instead of being cut off.
   const total = Math.max(1, Math.round(metrics.scrollHeight * scale))
-  const fit = Math.min(1, MAX_CANVAS_HEIGHT / total)
-  const canvas = document.createElement('canvas')
-  canvas.width = Math.max(1, Math.round(first.naturalWidth * fit))
-  canvas.height = Math.max(1, Math.round(total * fit))
-  const ctx = canvas.getContext('2d')
-  if (!ctx) throw new Error('Could not stitch the full-page screenshot')
-  images.forEach((image, index) => {
-    const y = Math.round(slices[index].y * scale * fit)
-    if (y >= canvas.height) return
-    ctx.drawImage(image, 0, y, Math.round(image.naturalWidth * fit), Math.round(image.naturalHeight * fit))
-  })
-  const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png'))
-  if (!blob) throw new Error('Could not export the full-page screenshot')
-  return blob
+  const blobs: Blob[] = []
+  for (let top = 0; top < total; top += PART_HEIGHT) {
+    const height = Math.min(PART_HEIGHT, total - top)
+    const canvas = document.createElement('canvas')
+    canvas.width = first.naturalWidth
+    canvas.height = height
+    const ctx = canvas.getContext('2d')
+    if (!ctx) throw new Error('Could not stitch the full-page screenshot')
+    images.forEach((image, index) => {
+      const y = Math.round(slices[index].y * scale) - top
+      if (y >= height || y + image.naturalHeight <= 0) return
+      ctx.drawImage(image, 0, y)
+    })
+    const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png'))
+    if (!blob) throw new Error('Could not export the full-page screenshot')
+    blobs.push(blob)
+  }
+  return blobs
 }
-
 function load(src: string): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
     const image = new Image()
