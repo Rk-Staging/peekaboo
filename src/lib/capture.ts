@@ -3,6 +3,8 @@ import type { PageMetrics } from '../shared/types'
 const MAX_SLICES = 40
 // Pages taller than this (device pixels) are cut into several full-width images so text stays readable.
 const PART_HEIGHT = 8000
+// A last part shorter than this is merged into the one before it (parts stay well under the canvas limit).
+const MIN_LAST_PART = 1000
 
 async function send<T>(tabId: number, message: unknown): Promise<T> {
   return chrome.tabs.sendMessage(tabId, message) as Promise<T>
@@ -91,8 +93,10 @@ async function stitch(slices: { y: number; dataUrl: string }[], metrics: PageMet
   const scale = first.naturalHeight / Math.max(1, metrics.viewportHeight)
   const total = Math.max(1, Math.round(metrics.scrollHeight * scale))
   const blobs: Blob[] = []
-  for (let top = 0; top < total; top += PART_HEIGHT) {
-    const height = Math.min(PART_HEIGHT, total - top)
+  for (let top = 0; top < total; ) {
+    let height = Math.min(PART_HEIGHT, total - top)
+    if (total - top - height < MIN_LAST_PART) height = total - top
+    const next = top + height
     const canvas = document.createElement('canvas')
     canvas.width = first.naturalWidth
     canvas.height = height
@@ -106,6 +110,7 @@ async function stitch(slices: { y: number; dataUrl: string }[], metrics: PageMet
     const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png'))
     if (!blob) throw new Error('Could not export the full-page screenshot')
     blobs.push(blob)
+    top = next
   }
   return blobs
 }
