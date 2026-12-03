@@ -18,6 +18,8 @@ import { buildMarkdown } from '../shared/markdown'
 import { flattenImage, toJpegBytes } from '../lib/annotate'
 import {
   deleteMedia,
+  deleteAllReports,
+  deleteDraft,
   deleteReport,
   getDraft,
   getMedia,
@@ -232,6 +234,9 @@ export function App() {
 
   useEffect(() => {
     if (!hydrated || !tab?.id) return
+    const nothingToKeep =
+      !attachments.length && !titleDirty && !stepsDirty && !actualDirty && !expected.trim() && severity === 'medium'
+    if (nothingToKeep) return
     const handle = window.setTimeout(() => {
       const draftAttachments: DraftAttachment[] = attachments.map(({ blob: _blob, url: _url, ...meta }) => meta)
       saveDraft({
@@ -549,6 +554,8 @@ export function App() {
         network: input.network,
         attachments: stored,
       })
+      // Saved copies have their own media ids, so the draft can start fresh.
+      await resetReport()
       toast('Saved on this device')
       setView('history')
     } catch (error) {
@@ -607,15 +614,61 @@ export function App() {
     }, 200)
   }
 
-  async function clearCaptured() {
+  async function clearCaptured(everything = false) {
     if (tab?.id && isWebUrl(tab.url)) {
       await chrome.tabs.sendMessage(tab.id, { type: 'peekaboo:clear' }).catch(() => undefined)
     }
-    if (!stepsDirty) setSteps('')
+    const keepSteps = stepsDirty && !everything
+    if (!keepSteps) setSteps('')
     setSnapshot((current) =>
-      current ? { ...current, console: [], network: [], steps: stepsDirty ? current.steps : [] } : current,
+      current ? { ...current, console: [], network: [], steps: keepSteps ? current.steps : [] } : current,
     )
-    toast('Cleared logs and steps on this page')
+    if (!everything) toast('Cleared logs and steps on this page')
+  }
+
+  const hasContent =
+    attachments.length > 0 ||
+    titleDirty ||
+    stepsDirty ||
+    actualDirty ||
+    expected.trim() !== '' ||
+    severity !== 'medium' ||
+    !!snapshot?.console.length ||
+    !!snapshot?.network.length ||
+    !!snapshot?.steps.length
+
+  // Empties the whole Report view and this tab's draft. Saved reports are not touched.
+  async function resetReport() {
+    const old = attachments
+    old.forEach((item) => URL.revokeObjectURL(item.url))
+    setAttachments([])
+    setSelectedId(null)
+    setTitle('')
+    setTitleDirty(false)
+    setSteps('')
+    setStepsDirty(false)
+    setExpected('')
+    setActual('')
+    setActualDirty(false)
+    setSeverity('medium')
+    setConfirmId(null)
+    await clearCaptured(true)
+    for (const item of old) await deleteMedia(item.id).catch(() => undefined)
+    if (tab?.id) await deleteDraft(tab.id).catch(() => undefined)
+  }
+
+  async function onClearAll() {
+    await resetReport()
+    toast('Started a new report')
+  }
+
+  async function onDeleteAll() {
+    await deleteAllReports()
+    if (opened) opened.files.forEach((file) => URL.revokeObjectURL(file.url))
+    setOpened(null)
+    setConfirmId(null)
+    setReports([])
+    toast('All reports deleted')
   }
 
   const banner = !tab
@@ -681,6 +734,7 @@ export function App() {
           onOpen={(id) => void openSaved(id)}
           onAskDelete={setConfirmId}
           onDelete={(id) => void onDelete(id)}
+          onDeleteAll={() => void onDeleteAll()}
           onBack={() => {
             opened?.files.forEach((file) => URL.revokeObjectURL(file.url))
             setOpened(null)
@@ -708,6 +762,30 @@ export function App() {
           <section className="rounded-[24px] bg-white p-3 shadow-sm">
             <div className="mb-2 flex items-baseline justify-between gap-2">
               <h2 className="text-sm font-extrabold">Capture</h2>
+              <button
+                type="button"
+                data-testid="clear-all"
+                className="rounded-full bg-violet-50 px-3 py-1 text-xs font-extrabold text-violet-700 disabled:bg-slate-50 disabled:text-slate-300"
+                disabled={!hasContent || recording}
+                onClick={() => setConfirmId('clear-all')}
+              >
+                New report
+              </button>
+            </div>
+            {confirmId === 'clear-all' && (
+              <div className="mb-2 rounded-2xl bg-rose-50 px-3 py-2 text-xs font-extrabold text-rose-800" role="alert">
+                <p>Clear all screenshots, videos, notes and logs for this tab?</p>
+                <div className="mt-1 flex gap-4">
+                  <button type="button" data-testid="clear-all-confirm" className="text-rose-600" onClick={() => void onClearAll()}>
+                    Yes, clear all
+                  </button>
+                  <button type="button" className="text-slate-500" onClick={() => setConfirmId(null)}>
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            )}
+            <div className="mb-2 flex justify-end">
               <p className="truncate text-[11px] font-bold text-slate-400" data-testid="page-label">
                 {pageLabel(tab?.url)}
               </p>
@@ -1072,6 +1150,7 @@ function HistoryView(props: {
   onOpen: (id: string) => void
   onAskDelete: (id: string | null) => void
   onDelete: (id: string) => void
+  onDeleteAll: () => void
   onBack: () => void
   onPdf: () => void
   onZip: () => void
@@ -1126,6 +1205,25 @@ function HistoryView(props: {
           <p className="mt-1 text-xs font-semibold leading-relaxed text-slate-500">
             Capture a bug and save it. The report, screenshots, and video stay in IndexedDB on this device.
           </p>
+        </div>
+      )}
+      {props.reports.length > 0 && (
+        <div className="flex justify-end">
+          {props.confirmId === 'all' ? (
+            <span className="flex gap-3 text-xs font-extrabold">
+              <span className="text-slate-600">Delete all saved reports and their media?</span>
+              <button type="button" data-testid="delete-all-confirm" className="text-rose-600" onClick={props.onDeleteAll}>
+                Yes, delete all
+              </button>
+              <button type="button" className="text-slate-400" onClick={() => props.onAskDelete(null)}>
+                Cancel
+              </button>
+            </span>
+          ) : (
+            <button type="button" data-testid="delete-all" className="text-xs font-extrabold text-slate-400" onClick={() => props.onAskDelete('all')}>
+              Delete all
+            </button>
+          )}
         </div>
       )}
       {props.reports.map((report) => (

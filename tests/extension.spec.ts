@@ -149,6 +149,89 @@ test.describe.serial('Peekaboo panel', () => {
     await panel.screenshot({ path: path.join(artifactDir, 'peekaboo_history.png'), fullPage: true })
   })
 
+  // Tests seed and read IndexedDB from the panel page, so no real capture permission is needed.
+  const count = (store: string) =>
+    panel.evaluate(
+      (name) =>
+        new Promise<number>((resolve) => {
+          const open = indexedDB.open('peekaboo')
+          open.onsuccess = () => {
+            const req = open.result.transaction(name).objectStore(name).count()
+            req.onsuccess = () => resolve(req.result)
+          }
+        }),
+      store,
+    )
+
+  test('New report clears attachments, form, logs and the draft', async () => {
+    await panel.reload()
+    const tabId = Number(new URL(panel.url()).searchParams.get('tabId'))
+    await panel.evaluate(
+      (id) =>
+        new Promise<void>((resolve) => {
+          const open = indexedDB.open('peekaboo')
+          open.onsuccess = () => {
+            const tx = open.result.transaction(['media', 'drafts'], 'readwrite')
+            const blob = new Blob(['x'], { type: 'image/png' })
+            tx.objectStore('media').put({ id: 'seed-a', name: 'seed-a.png', mime: 'image/png', blob })
+            tx.objectStore('drafts').put({
+              tabId: id, title: 'Seeded', titleDirty: true, steps: '1. x', stepsDirty: true, expected: 'e', actual: 'a',
+              actualDirty: true, severity: 'high', updatedAt: Date.now(),
+              attachments: [{ id: 'seed-a', kind: 'screenshot', name: 'seed-a.png', mime: 'image/png', createdAt: 1, shapes: [] }],
+            })
+            tx.oncomplete = () => resolve()
+          }
+        }),
+      tabId,
+    )
+    await panel.reload()
+    await expect(panel.getByRole('button', { name: 'Remove seed-a.png' })).toBeVisible()
+    await panel.getByTestId('clear-all').click()
+    await expect(panel.getByText('Clear all screenshots, videos, notes and logs for this tab?')).toBeVisible()
+    await panel.getByTestId('clear-all-confirm').click()
+    await expect(panel.getByRole('button', { name: 'Remove seed-a.png' })).toHaveCount(0)
+    await expect(panel.getByTestId('steps')).toHaveValue('')
+    await expect(panel.getByTestId('severity-medium')).toHaveAttribute('aria-checked', 'true')
+    await expect(panel.getByTestId('clear-all')).toBeDisabled()
+    await expect.poll(() => count('drafts')).toBe(0)
+    await expect.poll(() => count('media')).toBe(0)
+  })
+
+  test('History delete removes the report and its media; Delete all empties it', async () => {
+    await panel.evaluate(
+      () =>
+        new Promise<void>((resolve) => {
+          const open = indexedDB.open('peekaboo')
+          open.onsuccess = () => {
+            const tx = open.result.transaction(['media', 'reports'], 'readwrite')
+            const blob = new Blob(['x'], { type: 'image/png' })
+            for (const n of ['one', 'two']) {
+              tx.objectStore('media').put({ id: `m-${n}`, name: `m-${n}.png`, mime: 'image/png', blob })
+              tx.objectStore('reports').put({
+                id: n, createdAt: Date.now(), title: `Report ${n}`, severity: 'low', steps: '', expected: '', actual: '',
+                url: 'http://127.0.0.1:8731/checkout', environment: null, console: [], network: [],
+                attachments: [{ id: `m-${n}`, kind: 'screenshot', name: `m-${n}.png`, mime: 'image/png' }],
+              })
+            }
+            tx.oncomplete = () => resolve()
+          }
+        }),
+    )
+    const mediaBefore = await count('media')
+    await panel.reload()
+    await panel.getByRole('button', { name: /^History/ }).click()
+    await expect(panel.getByRole('heading', { name: 'Report one' })).toBeVisible()
+    await panel.getByRole('button', { name: 'Delete Report one' }).click()
+    await panel.getByRole('button', { name: 'Confirm delete' }).click()
+    await expect(panel.getByRole('heading', { name: 'Report one' })).toHaveCount(0)
+    await expect.poll(() => count('media')).toBe(mediaBefore - 1)
+    await panel.getByTestId('delete-all').click()
+    await panel.getByTestId('delete-all-confirm').click()
+    await expect(panel.getByText('No saved reports yet')).toBeVisible()
+    await expect.poll(() => count('reports')).toBe(0)
+    await expect.poll(() => count('media')).toBe(0)
+  })
+
   test('keeps long console messages whole', async () => {
     const long = 'L'.repeat(1500)
     await demo.evaluate((message) => console.error(message), long)

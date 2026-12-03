@@ -179,3 +179,7 @@ export async function pruneOldDrafts(maxAgeMs = 14 * 24 * 60 * 60 * 1000): Promi
     await deleteDraft(draft.tabId)
   }
 }
+
+export async function deleteAllReports(): Promise<void> {
+  for (const report of await listReports()) await deleteReport(report.id)
+}
