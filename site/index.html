@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Peekaboo: local-first bug capture for Chrome</title>
+    <meta name="description" content="Capture a bug on any page: screenshot, recording, console, network. The report stays on your device." />
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <header class="hero">
+      <div class="wrap">
+        <img src="img/mascot.svg" alt="" />
+        <div>
+          <h1>Peekaboo</h1>
+          <p>Capture a bug on any page in one click: screenshot, recording, console, network and steps. The report stays on your device.</p>
+          <div class="buttons">
+            <!-- Replace with the Chrome Web Store link once the listing is live. -->
+            <a class="button" href="https://github.com/Rk-Staging/peekaboo/releases/latest">Download the release zip</a>
+            <a class="button ghost" href="https://github.com/Rk-Staging/peekaboo">Source on GitHub</a>
+            <a class="button ghost" href="privacy/index.html">Privacy</a>
+          </div>
+        </div>
+      </div>
+    </header>
+
+    <main>
+      <section>
+        <div class="wrap">
+          <h2>What it does</h2>
+          <div class="grid">
+            <div class="card"><h3>Capture</h3><p>Visible or full-page screenshots, short tab recordings, console errors, failed network calls and readable steps. Passwords are masked.</p></div>
+            <div class="card"><h3>Annotate</h3><p>Arrows, boxes, blur, solid redact, numbered markers, text boxes, crop, undo and redo.</p></div>
+            <div class="card"><h3>Export locally</h3><p>Markdown, PDF (with Hindi text), a single offline HTML file, or a ZIP with JSON logs.</p></div>
+            <div class="card"><h3>Optional trackers</h3><p>Send to GitHub, Jira, Trello, Azure DevOps or Linear with your own token, which stays in your browser.</p></div>
+            <div class="card"><h3>Templates and banners</h3><p>Your team's report format with custom fields, and a Staging or Production ribbon on matching pages.</p></div>
+            <div class="card"><h3>Shortcuts</h3><p>Alt+Shift+S, F and R capture without opening the panel.</p></div>
+          </div>
+        </div>
+      </section>
+
+      <section>
+        <div class="wrap shots">
+          <img src="img/screenshot-1-capture.png" alt="The Peekaboo side panel next to a checkout page, listing console errors and failed calls" />
+          <img src="img/screenshot-2-annotate.png" alt="A screenshot with a redacted token, numbered markers and an arrow" />
+          <img src="img/screenshot-4-export.png" alt="The self-contained HTML report opened in a browser" />
+        </div>
+      </section>
+
+      <section>
+        <div class="wrap">
+          <h2>Why local-first</h2>
+          <p>There is no Peekaboo server, account, analytics or telemetry. Reports, screenshots and recordings live in your browser's storage. Nothing leaves your device until you download a file or press Send for a tracker you connected yourself.</p>
+          <h2>Install</h2>
+          <p>Chrome Web Store link coming soon. Until then: download <code>peekaboo-x.y.z.zip</code> from the latest release, unzip it, open <code>chrome://extensions</code>, turn on Developer mode, choose <strong>Load unpacked</strong> and pick the folder.</p>
+        </div>
+      </section>
+    </main>
+
+    <footer>
+      Peekaboo is free and open source under the MIT license. Made by RK TechLab. <a href="privacy/index.html">Privacy policy</a>.
+    </footer>
+  </body>
+</html>
