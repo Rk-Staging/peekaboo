@@ -29,7 +29,8 @@ function boot(): void {
     const cleaned = text.replace(/\s+/g, ' ').trim()
     if (!cleaned) return
     const last = steps[steps.length - 1]
-    if (last && last.text === cleaned && Date.now() - last.at < 2000) return
+    // Frameworks often fire change twice for one edit: an identical "Entered" step right after itself is dropped.
+    if (last && last.text === cleaned && (Date.now() - last.at < 2000 || cleaned.startsWith('Entered '))) return
     steps.push({ id: `${Date.now()}-${steps.length}`, text: cleaned.slice(0, 180), at: Date.now() })
     const max = bufferOn ? 100 : 60
     if (steps.length > max) {
@@ -176,10 +177,44 @@ function boot(): void {
     }
     const own = tidy((element as HTMLElement).innerText || element.textContent || '')
     if (own) return own
-    if (element instanceof HTMLInputElement && element.placeholder) return tidy(element.placeholder)
-    if (element instanceof HTMLInputElement && element.name) return tidy(element.name)
+    const labelledBy = element.getAttribute('aria-labelledby')
+    if (labelledBy) {
+      const text = tidy(labelledBy.split(/\s+/).map((id) => document.getElementById(id)?.textContent ?? '').join(' '))
+      if (text) return text
+    }
+    const placeholder = element.getAttribute('placeholder')
+    if (placeholder) return tidy(placeholder)
+    const name = element.getAttribute('name')
+    if (name) return tidy(name)
+    const title = element.getAttribute('title')
+    if (title) return tidy(title)
     if (element.id) return element.id
-    return element.tagName.toLowerCase()
+    return cssHint(element)
+  }
+
+  /** A short CSS-like description for a field with no label at all, for example `input[type=search].q-box`. */
+  function cssHint(element: Element): string {
+    const tag = element.tagName.toLowerCase()
+    const type = element instanceof HTMLInputElement && element.type !== 'text' ? `[type=${element.type}]` : ''
+    const className = [...element.classList].find((name) => !/^(ng-|is-|has-)/.test(name))
+    return `${tag}${type}${className ? `.${className}` : ''}`.slice(0, 60)
+  }
+
+  const EMAIL = /[^\s@]+@[^\s@]+\.[^\s@]+/
+
+  /**
+   * Fields whose value identifies a person: email, user name / login, phone. Their value is not recorded,
+   * the same way passwords are not. Also any typed value that looks like an email address.
+   */
+  function personalKind(element: HTMLElement, value: string): string | null {
+    if (!(element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement)) return null
+    const type = element instanceof HTMLInputElement ? element.type.toLowerCase() : ''
+    const autocomplete = (element.getAttribute('autocomplete') || '').toLowerCase()
+    const hint = `${element.name} ${element.id} ${element.getAttribute('aria-label') || ''} ${element.getAttribute('placeholder') || ''} ${labelFor(element)}`.toLowerCase()
+    if (type === 'email' || /email/.test(autocomplete) || /e-?mail/.test(hint) || EMAIL.test(value)) return 'an email'
+    if (type === 'tel' || /^tel/.test(autocomplete) || /phone|mobile/.test(hint)) return 'a phone number'
+    if (/username|nickname/.test(autocomplete) || /user|login|account/.test(hint)) return 'a user name'
+    return null
   }
 
   function isSecret(element: HTMLElement): boolean {
@@ -221,6 +256,11 @@ function boot(): void {
     if (element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement) {
       const value = tidy(element.value)
       if (!value) return
+      const personal = personalKind(element, element.value)
+      if (personal) {
+        addStep(`Entered ${personal} in "${label}"`)
+        return
+      }
       addStep(`Entered "${value}" in "${label}"`)
     }
   }
