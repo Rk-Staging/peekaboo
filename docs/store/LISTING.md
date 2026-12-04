@@ -1,6 +1,6 @@
 # Chrome Web Store listing (Peekaboo 2.2.0)
 
-Upload `release/peekaboo-2.2.0.zip` (built by `npm run build`; `manifest.json` is at the zip root).
+Upload `release/peekaboo-2.2.1.zip` (built by `npm run build`; `manifest.json` is at the zip root).
 
 ## Assets in this folder
 
@@ -32,7 +32,7 @@ Peekaboo is a free, open-source bug reporter for software testers. Press the too
 
 Capture
 • Visible or full-page screenshots, or a short tab recording
-• Keyboard shortcuts that work with the panel closed: Alt+Shift+S, Alt+Shift+F, Alt+Shift+R
+• Keyboard shortcuts that work with the panel closed: Alt+Shift+S, Alt+Shift+F, Alt+Shift+V
 • Passwords and card numbers are masked; token-like URL parameters are redacted
 • Optional "last 30 seconds" buffer: one click fills the steps and logs from just before the bug
 

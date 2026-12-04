@@ -17,8 +17,8 @@ It is a local-first alternative to paid bug-reporting extensions.
 - Optional "last seconds" buffer (off by default): one click fills the steps and narrows the console and network lists to the last 15, 30 or 60 seconds. Steps and logs only, not video.
 - Settings sync: templates, banner rules and settings follow you across your Chrome profiles through Chrome sync (can be turned off). Reports, screenshots, recordings and tokens are never synced.
 - Annotation: pen, arrow, box, blur, solid redact, numbered markers, text and text boxes, crop, undo and redo
-- Keyboard quick capture (works with the side panel closed): **Alt+Shift+S** screenshot, **Alt+Shift+F** full page, **Alt+Shift+R** start or stop recording. A badge on the toolbar icon shows OK or ! when it finishes. Change keys at `chrome://extensions/shortcuts`. The capture is waiting on the tab's draft when you open Peekaboo.
-- Numbered steps from clicks, edits, and navigation. Passwords and card-like fields are masked
+- Keyboard quick capture (works with the side panel closed): **Alt+Shift+S** screenshot, **Alt+Shift+F** full page, **Alt+Shift+V** start or stop recording. A badge on the toolbar icon shows OK or ! when it finishes. Change keys at `chrome://extensions/shortcuts`. The capture is waiting on the tab's draft when you open Peekaboo.
+- Numbered steps from clicks, edits, and navigation. Passwords, card-like fields, emails, user names and phone numbers are masked
 - Report fields: title, steps, expected, actual, and a single severity (Low, Medium, High, Critical)
 - Copy Markdown, export PDF (Hindi text included), export a single HTML file, download a ZIP (report, JSON logs, screenshots, video), from the form or from History
 - Optional: send a saved report to **GitHub Issues, Jira Cloud, Trello, Azure DevOps or Linear** with your own token (Settings, Connections). Offline or rate-limited sends can be queued and retried. Tokens stay in this browser and only go to that tracker
@@ -34,14 +34,14 @@ npm install
 npm run build
 ```
 
-`npm run build` typechecks, writes the unpacked extension to `dist/`, and creates `release/peekaboo-2.2.0.zip` for the Chrome Web Store. The zip has `manifest.json` at its root.
+`npm run build` typechecks, writes the unpacked extension to `dist/`, and creates `release/peekaboo-2.2.1.zip` for the Chrome Web Store. The zip has `manifest.json` at its root.
 
 ### Load unpacked
 
 1. Open `chrome://extensions`.
 2. Turn on **Developer mode**.
-3. Choose **Load unpacked** and select the `dist` folder (or the folder you get by unzipping `release/peekaboo-2.2.0.zip`).
-4. Pin Peekaboo. Click the toolbar icon, or press **Alt+Shift+B** if Chrome accepted the shortcut (`chrome://extensions/shortcuts`).
+3. Choose **Load unpacked** and select the `dist` folder (or the folder you get by unzipping `release/peekaboo-2.2.1.zip`).
+4. Pin Peekaboo. Click the toolbar icon, or press **Alt+Shift+K** if Chrome accepted the shortcut (`chrome://extensions/shortcuts`).
 5. Refresh any tab that was already open. The capture hook installs at document start, so it only sees a page that loaded after the extension did. On a tab you cannot refresh, use **Start capturing** in the panel (logs from before that moment are already gone).
 
 Open the side panel beside the page you are testing. Capture, annotate, then **Save report**, **Copy Markdown**, **Export PDF**, **Export HTML**, or **Download ZIP**. To file it on a tracker, connect one under **Settings, Connections**, open the saved report in **History** and use **Send to…**.
@@ -101,7 +101,7 @@ Phase 2 (2.0 to 2.2) shipped trackers, templates, banners, HTML export, shortcut
 - Recording is the current tab, not an arbitrary desktop window. Rolling mode keeps whole clips (up to the length you set), not a frame-accurate trim of the last seconds.
 - Full-page capture scrolls the page, skips very tall pages after about a dozen viewports, and only covers the visible width.
 - Annotations apply to screenshots. Video is attached as-is.
-- A recording started from the panel needs the panel to stay open; the Alt+Shift+R shortcut records with the panel closed.
+- A recording started from the panel needs the panel to stay open; the Alt+Shift+V shortcut records with the panel closed.
 - Tracker sends were tested against mocked APIs. GitHub attachments go through a secret gist, not native attachments.
 
 ## License

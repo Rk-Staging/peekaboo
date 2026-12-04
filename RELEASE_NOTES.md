@@ -1,5 +1,18 @@
 # Release notes
 
+## 2.2.1
+
+Fixes from a real staging test and the 2.0 test pass.
+- Privacy: emails, user names / logins and phone numbers are no longer kept in steps ("Entered an email in Email"), nor any typed value that looks like an email.
+- Privacy: analytics and ad beacon URLs (Google Analytics, Tag Manager, DoubleClick, Facebook, Hotjar, Segment and others) lose their identifying query string; the path stays.
+- The default title and Actual come from the first failed network call, else an uncaught error from the page's own scripts, else an unhandled rejection. Warnings and library logs are never used; with nothing failed the title stays empty with a hint.
+- One edit no longer gives two identical "Entered" steps.
+- A field with no label is named by placeholder, aria-label, name, title, id, then a short hint such as `input[type=search].q-box` (was "input").
+- The console and network cards say "Latest 30 of N, all rows are in the export", with Show all.
+- Shortcuts: open is now **Alt+Shift+K** and record is **Alt+Shift+V**. Chrome had dropped Alt+Shift+B and Alt+Shift+R because it already used them. Settings shows "Not set, set it in chrome://extensions/shortcuts" for any key Chrome did not assign.
+- A toast says "Chrome is asking for permission" while the screenshot permission prompt is open.
+- Enter applies a crop like the check button.
+
 ## 2.2.0
 
 **Send it where the team works**
