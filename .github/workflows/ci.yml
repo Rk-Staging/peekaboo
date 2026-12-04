@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main, ci-fix, ci-fix2]
+    branches: [main, ci-fix, ci-fix2, flaky-buffer]
     tags: ['v*']
   pull_request:
 

@@ -316,8 +316,16 @@ export function App() {
     if (!hydrated || !tab?.id) return
     const nothingToKeep =
       !attachments.length && !titleDirty && !stepsDirty && !actualDirty && !expected.trim() && severity === 'medium' && !templateId && !Object.keys(customFields).length
-    if (nothingToKeep) return
     const handle = window.setTimeout(() => {
+      if (nothingToKeep) {
+        // Nothing to keep, but an earlier save may still hold stepsDirty:true (e.g. after Show all).
+        // Clearing it here runs after any in-flight save, so it cannot be overwritten.
+        const id = tab.id!
+        getDraft(id)
+          .then((draft) => (draft?.stepsDirty ? saveDraft({ ...draft, stepsDirty: false, updatedAt: Date.now() }) : undefined))
+          .catch(() => undefined)
+        return
+      }
       const draftAttachments: DraftAttachment[] = attachments.map(({ blob: _blob, url: _url, original, ...meta }) => (original ? { ...meta, original: { shapes: original.shapes } } : meta))
       saveDraft({
         tabId: tab.id!,
@@ -697,14 +705,6 @@ export function App() {
   function showAll() {
     setWindowSince(null)
     setStepsDirty(false)
-    // The draft save skips a draft with nothing to keep, so clear the flag in the stored draft
-    // too, or a reload brings back the windowed steps.
-    if (tab?.id) {
-      const tabId = tab.id
-      getDraft(tabId)
-        .then((draft) => (draft?.stepsDirty ? saveDraft({ ...draft, stepsDirty: false, updatedAt: Date.now() }) : undefined))
-        .catch(() => undefined)
-    }
     toast('Showing everything captured')
   }
 
