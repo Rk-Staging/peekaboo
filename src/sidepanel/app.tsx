@@ -109,7 +109,8 @@ const SEVERITY_CLASS: Record<Severity, { on: string; off: string }> = {
 }
 
 export function App() {
-  const [tab, setTab] = useState<chrome.tabs.Tab | null>(null)
+  // undefined: not looked up yet; null: no tab found.
+  const [tab, setTab] = useState<chrome.tabs.Tab | null | undefined>(undefined)
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null)
   const [pageError, setPageError] = useState<'missing' | null>(null)
   const [view, setView] = useState<'report' | 'history'>('report')
@@ -134,9 +135,12 @@ export function App() {
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [tool, setTool] = useState<Tool>('arrow')
   const [hydrated, setHydrated] = useState(false)
-  // The form is read-only while this tab's draft loads, or loading it would wipe what was just typed.
-  // shortcut: the short wait before the tab itself is known is not covered; lock that too if it shows up.
-  const formLocked = !!tab?.id && !hydrated
+  // Set the moment a field is typed in. A default-filling effect from an earlier render can still
+  // run after the input event (late on slow machines) and must not overwrite what was typed.
+  const typedRef = useRef({ title: false, steps: false, actual: false })
+  typedRef.current = { title: titleDirty, steps: stepsDirty, actual: actualDirty }
+  // The form is read-only until this tab's draft has loaded, or loading it would wipe what was just typed.
+  const formLocked = tab === undefined || (!!tab?.id && !hydrated)
   const [captureState, setCaptureState] = useState<'idle' | 'visible' | 'full'>('idle')
   const [progress, setProgress] = useState('')
   const [recording, setRecording] = useState(false)
@@ -370,19 +374,19 @@ export function App() {
     const problem = defaultProblem(snapshot.network, snapshot.console, snapshot.url)
     // Nothing failed: leave the title empty and let the placeholder ask for one.
     const next = problem ? clip(problem, 90) : ''
-    setTitle((current) => (current === next ? current : next))
+    setTitle((current) => (current === next || typedRef.current.title ? current : next))
   }, [snapshot, hydrated, titleDirty])
 
   useEffect(() => {
     if (!snapshot || !hydrated || stepsDirty) return
     const next = stepsFromEntries(snapshot.steps)
-    setSteps((current) => (current === next ? current : next))
+    setSteps((current) => (current === next || typedRef.current.steps ? current : next))
   }, [snapshot, hydrated, stepsDirty])
 
   useEffect(() => {
     if (!snapshot || !hydrated || actualDirty || actual.trim()) return
     const problem = defaultProblem(snapshot.network, snapshot.console, snapshot.url)
-    if (problem) setActual(problem)
+    if (problem) setActual((current) => (typedRef.current.actual || current.trim() ? current : problem))
   }, [snapshot, hydrated, actualDirty, actual])
 
   useEffect(() => {
@@ -1238,6 +1242,7 @@ export function App() {
               readOnly={formLocked}
               placeholder={'1. Opened the page\n2. Clicked the control that failed'}
               onInput={(event) => {
+                typedRef.current.steps = true
                 setStepsDirty(true)
                 setSteps(event.currentTarget.value)
               }}
@@ -1251,6 +1256,7 @@ export function App() {
                 value={title}
                 readOnly={formLocked}
                 onInput={(event) => {
+                  typedRef.current.title = true
                   setTitleDirty(true)
                   setTitle(event.currentTarget.value)
                 }}
@@ -1276,6 +1282,7 @@ export function App() {
                 readOnly={formLocked}
                 placeholder="What happened instead"
                 onInput={(event) => {
+                  typedRef.current.actual = true
                   setActualDirty(true)
                   setActual(event.currentTarget.value)
                 }}
