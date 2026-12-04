@@ -48,6 +48,8 @@ export type EnvironmentInfo = {
   /** Set when the page blocks storage access (SecurityError). */
   storageKeysUnavailable?: boolean
   colorScheme?: 'light' | 'dark' | 'unknown'
+  /** Set by a matching environment banner rule (Staging, Production, ...). */
+  environmentLabel?: { name: string; color: string }
 }
 
 export type Snapshot = {
@@ -93,6 +95,39 @@ export type ReportInput = {
   network: NetworkEntry[]
   createdAt: number
   attachmentNames: string[]
+  /** Active template. Missing means the built-in default. */
+  template?: Template
+  customFields?: Record<string, string>
+}
+
+export type FieldType = 'text' | 'select' | 'number' | 'url' | 'date'
+
+export type TemplateField = {
+  id: string
+  label: string
+  type: FieldType
+  required: boolean
+  options?: string[]
+  placeholder?: string
+  default?: string
+}
+
+export type Template = {
+  id: string
+  name: string
+  body: string
+  fields: TemplateField[]
+  /** Use this template automatically when the page URL matches this glob. */
+  urlPattern?: string
+  builtin?: boolean
+}
+
+export type BannerRule = {
+  id: string
+  name: string
+  color: string
+  pattern: string
+  enabled: boolean
 }
 
 export type HookState = {

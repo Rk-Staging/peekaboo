@@ -1,18 +1,12 @@
 import { environmentDetails, formatStamp, networkOutcome, numberedSteps, severityLabel } from './format'
+import { DEFAULT_BODY, fieldValues, renderTemplate } from './template'
 import type { ReportInput } from './types'
 
-function section(title: string, body: string): string {
-  return `## ${title}\n${body.trim() || '_None._'}`
-}
-
-export function buildMarkdown(input: ReportInput): string {
+/** The `{{placeholder}}` values for a report. Also used by the HTML export. */
+export function templateValues(input: ReportInput): Record<string, string> {
   const environment = input.environment
-  const browserLine = environment
-    ? `${environment.browser} · ${environment.platform}`
-    : 'Unknown browser'
-  const viewport = environment
-    ? `${environment.viewport.width}×${environment.viewport.height}`
-    : 'Unknown'
+  const browserLine = environment ? `${environment.browser} · ${environment.platform}` : 'Unknown browser'
+  const viewport = environment ? `${environment.viewport.width}×${environment.viewport.height}` : 'Unknown'
 
   const consoleLines = input.console.length
     ? input.console
@@ -20,8 +14,7 @@ export function buildMarkdown(input: ReportInput): string {
         .map((entry) => `- **${entry.level}** — ${entry.message}`)
         .join('\n')
     : '_No console messages captured._'
-  const consoleMore =
-    input.console.length > 100 ? `\n- _${input.console.length - 100} older messages omitted._` : ''
+  const consoleMore = input.console.length > 100 ? `\n- _${input.console.length - 100} older messages omitted._` : ''
 
   const networkLines = input.network.length
     ? input.network
@@ -33,38 +26,31 @@ export function buildMarkdown(input: ReportInput): string {
         })
         .join('\n')
     : '_No network requests captured._'
-  const networkMore =
-    input.network.length > 100 ? `\n- _${input.network.length - 100} older requests omitted._` : ''
+  const networkMore = input.network.length > 100 ? `\n- _${input.network.length - 100} older requests omitted._` : ''
 
-  const attachmentLines = input.attachmentNames.length
-    ? input.attachmentNames.map((name) => `- ${name}`).join('\n')
-    : '_None._'
+  const section = (body: string) => body.trim() || '_None._'
+  return {
+    title: input.title.trim() || 'Untitled bug',
+    severity: severityLabel(input.severity),
+    url: input.url || 'Unknown',
+    when: formatStamp(input.createdAt),
+    browser: browserLine,
+    viewport,
+    env: environmentDetails(environment)
+      .map((row) => `- **${row.label}:** ${row.value}`)
+      .join('\n'),
+    envLabel: environment?.environmentLabel?.name ?? '',
+    steps: section(numberedSteps(input.steps) || '_No steps recorded yet._'),
+    expected: section(input.expected.trim() || '_Not specified._'),
+    actual: section(input.actual.trim() || '_Not specified._'),
+    console: section(consoleLines + consoleMore),
+    network: section(networkLines + networkMore),
+    attachments: input.attachmentNames.length ? input.attachmentNames.map((name) => `- ${name}`).join('\n') : '_None._',
+    ...(input.template ? fieldValues(input.template, input.customFields ?? {}) : {}),
+  }
+}
 
-  const steps = numberedSteps(input.steps)
-
-  return [
-    `# ${input.title.trim() || 'Untitled bug'}`,
-    '',
-    `- **Severity:** ${severityLabel(input.severity)}`,
-    `- **URL:** ${input.url || 'Unknown'}`,
-    `- **When:** ${formatStamp(input.createdAt)}`,
-    `- **Browser:** ${browserLine}`,
-    `- **Viewport:** ${viewport}`,
-    ...environmentDetails(environment).map((row) => `- **${row.label}:** ${row.value}`),
-    '',
-    section('Steps to reproduce', steps || '_No steps recorded yet._'),
-    '',
-    section('Expected', input.expected.trim() || '_Not specified._'),
-    '',
-    section('Actual', input.actual.trim() || '_Not specified._'),
-    '',
-    section('Console', consoleLines + consoleMore),
-    '',
-    section('Network', networkLines + networkMore),
-    '',
-    section('Attachments', attachmentLines),
-    '',
-    '_Captured locally with Peekaboo. This report was not uploaded._',
-    '',
-  ].join('\n')
+/** The report as Markdown. Without a template this is the built-in default, the same sections as V1. */
+export function buildMarkdown(input: ReportInput): string {
+  return renderTemplate(input.template?.body ?? DEFAULT_BODY, templateValues(input), 'export')
 }

@@ -164,6 +164,9 @@ export async function buildPdf(
     )
   }
   for (const row of environmentDetails(environment)) drawLines(`${row.label}: ${row.value}`, 9)
+  for (const field of input.template?.fields ?? []) {
+    drawLines(`${field.label}: ${(input.customFields?.[field.id] ?? field.default ?? '').trim() || '-'}`, 10, bold)
+  }
   const failed = failedCount(input.network)
   const errors = errorCount(input.console)
   drawParts([
