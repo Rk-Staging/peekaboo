@@ -1,3 +1,4 @@
+import { pullFromSync } from '../lib/settings'
 import { ensureOffscreen, onRecordFinished, runQuickCommand } from './quick'
 
 chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => undefined)
@@ -33,6 +34,13 @@ async function injectCapture(tabId: number): Promise<void> {
     })
   }
 }
+
+// Settings follow the user across Chrome profiles (see lib/settings.ts). Sync wins over the local copy.
+void pullFromSync()
+chrome.runtime.onStartup.addListener(() => void pullFromSync())
+chrome.storage.onChanged.addListener((_changes, area) => {
+  if (area === 'sync') void pullFromSync()
+})
 
 chrome.commands.onCommand.addListener((command) => {
   void runQuickCommand(command)

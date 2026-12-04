@@ -305,7 +305,10 @@ test.describe.serial('Peekaboo panel', () => {
       .toMatchObject({ recordMode: 'rolling', recordSeconds: 60 })
     await panel.getByRole('button', { name: 'Stop', exact: true }).click()
     await panel.getByRole('button', { name: 'Done' }).click()
-    await panel.evaluate(() => chrome.storage.local.remove('settings'))
+    await panel.evaluate(async () => {
+      await chrome.storage.local.remove('settings')
+      await chrome.storage.sync.clear()
+    })
   })
 
   test('annotation toolbar has the new tools; marker, undo and redo work on a seeded image', async () => {
@@ -477,6 +480,242 @@ test.describe.serial('Peekaboo panel', () => {
       return answer as { ok: boolean }
     })
     expect(reply.ok).toBe(false)
+  })
+
+  // ---- milestone 2.1 ---------------------------------------------------------------------------
+  const QA_TEMPLATE = {
+    id: 'qa-1',
+    name: 'QA team',
+    body: '# {{title}}\n\nModule: {{field.module}}\n\n## Steps to reproduce\n{{steps}}\n\n## Network\n{{network}}\n',
+    fields: [{ id: 'module', label: 'Module', type: 'select', required: true, options: ['Checkout', 'Cart'] }],
+    urlPattern: '127.0.0.1:8731/*',
+  }
+  const panelStorage = (area: 'local' | 'sync', key: string | null) =>
+    panel.evaluate(([a, k]) => chrome.storage[a as 'local' | 'sync'].get(k as string | null), [area, key] as const)
+  const exportFile = async (button: string, name: string) => {
+    const download = panel.waitForEvent('download')
+    await panel.getByRole('button', { name: button }).click()
+    const file = path.join(profile, name)
+    await (await download).saveAs(file)
+    return file
+  }
+  const seedScreenshot = (id: string) =>
+    panel.evaluate(
+      ([tabId, mediaId]) =>
+        new Promise<void>((resolve) => {
+          const canvas = document.createElement('canvas')
+          canvas.width = 240
+          canvas.height = 120
+          const ctx = canvas.getContext('2d')!
+          ctx.fillStyle = '#6d4dff'
+          ctx.fillRect(0, 0, 240, 120)
+          canvas.toBlob((blob) => {
+            const open = indexedDB.open('peekaboo')
+            open.onsuccess = () => {
+              const tx = open.result.transaction(['media', 'drafts'], 'readwrite')
+              tx.objectStore('media').put({ id: mediaId, name: 'screenshot.png', mime: 'image/png', blob })
+              tx.objectStore('drafts').put({
+                tabId, title: 'HTML export check', titleDirty: true, steps: '1. नमस्ते चेकआउट खोला\n2. Pressed pay', stepsDirty: true,
+                expected: 'Paid', actual: 'Declined', actualDirty: true, severity: 'high', updatedAt: Date.now(),
+                attachments: [{ id: mediaId, kind: 'screenshot', name: 'screenshot.png', mime: 'image/png', createdAt: 1, shapes: [] }],
+              })
+              tx.oncomplete = () => resolve()
+            }
+          })
+        }),
+      [Number(new URL(panel.url()).searchParams.get('tabId')), id] as const,
+    )
+
+  test('templates: required custom field blocks save and shows up in Markdown, PDF, ZIP and HTML', async () => {
+    await panel.evaluate((store) => chrome.storage.local.set({ 'peekaboo.templates': store }), { v: 1, defaultId: 'default', items: [QA_TEMPLATE] })
+    await panel.reload()
+    await expect(panel.getByTestId('template-select')).toHaveValue('qa-1') // picked by the URL pattern
+    const reportsBefore = await count('reports')
+    await panel.getByTestId('save-report').click()
+    await expect(panel.getByTestId('form-error')).toContainText('Fill in: Module')
+    expect(await count('reports')).toBe(reportsBefore)
+
+    const secret = 'tpl-secret-cvc-777'
+    await demo.locator('#cvc').fill(secret)
+    await demo.locator('#cvc').blur()
+    await panel.getByTestId('field-module').selectOption('Checkout')
+    const preview = panel.getByTestId('markdown-preview')
+    await expect.poll(async () => preview.textContent()).toContain('Module: Checkout')
+    await expect.poll(async () => preview.textContent()).toContain('password')
+    expect(await preview.textContent()).not.toContain(secret)
+
+    const zip = unzipSync(fs.readFileSync(await exportFile('Download ZIP', 'tpl.zip')))
+    expect(strFromU8(zip['report.md'])).toContain('Module: Checkout')
+    for (const [name, bytes] of Object.entries(zip)) expect(Buffer.from(bytes).toString('utf8'), name).not.toContain(secret)
+    const html = fs.readFileSync(await exportFile('Export HTML', 'tpl.html'), 'utf8')
+    expect(html).toContain('Module')
+    expect(html).toContain('Checkout')
+    expect(html).not.toContain(secret)
+    const doc = await PDFDocument.load(fs.readFileSync(await exportFile('Export PDF', 'tpl.pdf')))
+    let content = ''
+    for (const [, object] of doc.context.enumerateIndirectObjects()) {
+      if (object instanceof PDFRawStream) content += Buffer.from(decodePDFRawStream(object).decode()).toString('latin1')
+    }
+    expect(content).toContain(Buffer.from('Module: Checkout', 'latin1').toString('hex').toUpperCase())
+
+    await panel.getByTestId('save-report').click()
+    await expect(panel.getByTestId('history')).toBeVisible()
+    expect(await count('reports')).toBe(reportsBefore + 1)
+    // the template is mirrored to sync; a token kept in local storage is not
+    await panel.evaluate(() => chrome.storage.local.set({ 'peekaboo.connections': { github: { token: 'ghp_fake_token_123' } } }))
+    await expect.poll(async () => JSON.stringify(await panelStorage('sync', null))).toContain('Module: {{field.module}}')
+    const synced = JSON.stringify(await worker.evaluate(() => chrome.storage.sync.get(null)))
+    expect(synced).not.toContain('ghp_fake_token_123')
+    expect(JSON.stringify(await panelStorage('local', 'peekaboo.connections'))).toContain('ghp_fake_token_123')
+    await panel.evaluate(() => chrome.storage.local.remove('peekaboo.connections'))
+    await panel.getByRole('button', { name: 'Report', exact: true }).click()
+  })
+
+  test('templates: export JSON, delete, import brings it back; garbage import changes nothing', async () => {
+    await panel.getByRole('button', { name: 'Settings' }).click()
+    const list = panel.getByTestId('tpl-list')
+    await expect(list).toContainText('QA team')
+    const file = await exportFile('Export JSON', 'templates.json')
+    await list.getByRole('button', { name: /QA team/ }).click()
+    await panel.getByTestId('tpl-delete').click()
+    await expect(list).not.toContainText('QA team')
+    await list.getByRole('button', { name: /Peekaboo default/ }).click()
+    await expect(panel.getByTestId('tpl-delete')).toBeDisabled() // the built-in one cannot be deleted
+    await panel.getByTestId('tpl-import').setInputFiles(file)
+    await expect(list).toContainText('QA team')
+    const garbage = path.join(profile, 'garbage.json')
+    fs.writeFileSync(garbage, '{"not":"peekaboo"')
+    await panel.getByTestId('tpl-import').setInputFiles(garbage)
+    await expect(panel.getByTestId('tpl-error')).toBeVisible()
+    await expect(list.getByRole('button')).toHaveCount(2)
+    await panel.getByRole('button', { name: 'Done' }).click()
+    await panel.evaluate(async () => {
+      await chrome.storage.local.remove('peekaboo.templates')
+      await chrome.storage.sync.clear()
+    })
+    await panel.reload()
+    await expect(panel.getByTestId('template-section')).toHaveCount(0)
+  })
+
+  test('banner: a Staging rule shows a ribbon and the label; changing the host removes it live', async () => {
+    const rule = { id: 'b1', name: 'Staging', color: '#f59e0b', pattern: '127.0.0.1:8731/*', enabled: true }
+    await panel.evaluate((rules) => chrome.storage.local.set({ 'peekaboo.banners': rules }), [rule])
+    const ribbon = demo.locator('#peekaboo-env-banner')
+    await expect(ribbon).toContainText('Staging')
+    await expect(ribbon).toBeVisible()
+    await demo.screenshot({ path: path.join(artifactDir, 'banner_staging.png') })
+    await panel.reload()
+    await expect.poll(async () => panel.getByTestId('markdown-preview').textContent()).toContain('Environment:** Staging')
+    await panel.getByTestId('browser-card').click()
+    await expect(panel.locator('body')).toContainText('Staging')
+    await panel.getByRole('button', { name: 'Settings' }).click()
+    await expect(panel.getByTestId('banner-test')).toHaveText('Matches this tab')
+    await expect(panel.getByTestId('banner-this-tab')).toContainText('Staging')
+    await panel.getByTestId('banner-pattern').fill('example.com')
+    await expect(panel.getByTestId('banner-test')).toHaveText('No match for this tab')
+    await expect(ribbon).toHaveCount(0)
+    await panel.getByTestId('banner-pattern').fill('127.0.0.1:8731/*')
+    await expect(ribbon).toBeVisible()
+    await panel.getByTestId('banner-enabled').uncheck()
+    await expect(ribbon).toHaveCount(0)
+    await panel.getByRole('button', { name: 'Done' }).click()
+    expect(JSON.stringify(await worker.evaluate(() => chrome.storage.sync.get(null)))).toContain('127.0.0.1:8731')
+    await panel.evaluate(async () => {
+      await chrome.storage.local.remove('peekaboo.banners')
+      await chrome.storage.sync.clear()
+    })
+  })
+
+  test('HTML export is one self-contained file with an inline screenshot and no external assets', async () => {
+    await seedScreenshot('html-shot')
+    await demo.evaluate(() => console.error('Payment failed: the card was declined by the bank. <b>not markup</b>'))
+    await panel.reload()
+    await expect.poll(async () => panel.getByTestId('markdown-preview').textContent()).toContain('not markup')
+    await expect(panel.getByRole('button', { name: 'Remove screenshot.png' })).toBeVisible()
+    const file = await exportFile('Export HTML', 'report.html')
+    const html = fs.readFileSync(file, 'utf8')
+    expect(html).toContain('<meta charset="utf-8">')
+    expect(html).toContain('HTML export check')
+    expect(html).toContain('नमस्ते')
+    expect(html).toContain('the card was declined by the bank')
+    expect(html).toContain('data:image/png;base64,')
+    expect(html).toContain('Captured locally with Peekaboo. This file was not uploaded.')
+    expect(html).not.toMatch(/(src|href)="https?:/i)
+    expect(html).not.toContain('@import')
+    expect(html).not.toMatch(/<script/i)
+    expect(html).toContain('&lt;b&gt;not markup&lt;/b&gt;')
+    const viewer = await context.newPage()
+    await viewer.goto(`file:///${file.replace(/\\/g, '/')}`)
+    await expect(viewer.getByRole('heading', { name: 'HTML export check' })).toBeVisible()
+    expect(await viewer.locator('img').first().evaluate((img: HTMLImageElement) => img.naturalWidth)).toBeGreaterThan(0)
+    await viewer.close()
+    await panel.getByTestId('clear-all').click()
+    await panel.getByTestId('clear-all-confirm').click()
+    await expect.poll(() => count('media')).toBe(0)
+  })
+
+  test('last-seconds buffer: hidden when off; when on it keeps only the window and Show all restores', async () => {
+    await panel.reload()
+    await expect(panel.getByTestId('use-last-seconds')).toHaveCount(0)
+    await panel.evaluate(() => chrome.storage.local.set({ settings: { v: 1, recordMode: 'max', recordSeconds: 60, bufferOn: true, bufferSeconds: 15 } }))
+    await demo.evaluate(() => console.error('old-error-outside-window'))
+    await expect(panel.getByTestId('use-last-seconds')).toBeVisible()
+    await panel.waitForTimeout(16_000)
+    const secret = 'buffer-secret-cvc-31'
+    await demo.locator('#cvc').fill(secret)
+    await demo.locator('#cvc').blur()
+    await demo.evaluate(() => console.error('fresh-error-inside-window'))
+    await panel.getByTestId('console-card').click()
+    const list = panel.getByTestId('console-list')
+    await expect(list).toContainText('old-error-outside-window')
+    await expect(panel.getByTestId('buffer-hint')).toContainText(/[1-9]\d* errors? in the last 15s/)
+    await panel.getByTestId('use-last-seconds').click()
+    await expect(list).toContainText('fresh-error-inside-window')
+    await expect(list).not.toContainText('old-error-outside-window')
+    const steps = await panel.getByTestId('steps').inputValue()
+    expect(steps).toContain('password')
+    expect(steps).not.toContain(secret)
+    expect(steps).not.toContain('Opened')
+    await panel.getByTestId('show-all').click()
+    await expect(list).toContainText('old-error-outside-window')
+    await panel.evaluate(async () => {
+      await chrome.storage.local.remove('settings')
+      await chrome.storage.sync.clear()
+    })
+  })
+
+  test('settings sync: saved settings reach sync; a failing sync shows an error and reports still load', async () => {
+    await panel.reload()
+    await panel.getByRole('button', { name: 'Settings' }).click()
+    await panel.getByRole('button', { name: '30 seconds' }).click()
+    await expect.poll(async () => JSON.stringify(await worker.evaluate(() => chrome.storage.sync.get(null)))).toContain('"recordSeconds\\":30')
+    await panel.evaluate(() => {
+      chrome.storage.sync.set = (() => Promise.reject(new Error('QUOTA_BYTES quota exceeded'))) as unknown as typeof chrome.storage.sync.set
+      chrome.storage.sync.get = (() => Promise.reject(new Error('sync disabled'))) as unknown as typeof chrome.storage.sync.get
+    })
+    await panel.getByRole('button', { name: '60 seconds' }).click()
+    await expect(panel.getByTestId('sync-error')).toBeVisible()
+    await expect.poll(async () => (await panelStorage('local', 'settings')).settings).toMatchObject({ recordSeconds: 60 })
+    await panel.getByRole('button', { name: 'Done' }).click()
+    await panel.evaluate(
+      () =>
+        new Promise<void>((resolve) => {
+          const open = indexedDB.open('peekaboo')
+          open.onsuccess = () => {
+            const tx = open.result.transaction('reports', 'readwrite')
+            tx.objectStore('reports').put({
+              id: 'sync-r', createdAt: Date.now(), title: 'Report while sync fails', severity: 'low', steps: '', expected: '', actual: '',
+              url: 'http://127.0.0.1:8731/checkout', environment: null, console: [], network: [], attachments: [],
+            })
+            tx.oncomplete = () => resolve()
+          }
+        }),
+    )
+    await panel.getByRole('button', { name: /^History/ }).click()
+    await expect(panel.getByRole('heading', { name: 'Report while sync fails' })).toBeVisible()
+    await panel.evaluate(() => chrome.storage.local.remove(['settings', 'peekaboo.syncError']))
+    await worker.evaluate(() => chrome.storage.sync.clear())
+    await panel.reload()
   })
 
   test('keeps long console messages whole', async () => {

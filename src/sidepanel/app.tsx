@@ -1,6 +1,6 @@
 import type { ComponentChildren, JSX } from 'preact'
 import { useEffect, useRef, useState } from 'preact/hooks'
-import type { ConsoleEntry, EnvironmentInfo, NetworkEntry, ReportInput, Severity, Shape, Snapshot } from '../shared/types'
+import type { BannerRule, ConsoleEntry, EnvironmentInfo, NetworkEntry, ReportInput, Severity, Shape, Snapshot, Template } from '../shared/types'
 import {
   SEVERITIES,
   clip,
@@ -36,7 +36,22 @@ import {
   type ReportRow,
 } from '../lib/db'
 import { captureFullPage, captureVisible } from '../lib/capture'
-import { DEFAULT_SETTINGS, loadSettings, onSettingsChanged, saveSettings, type Settings } from '../lib/settings'
+import { parseBanners } from '../lib/banner'
+import {
+  BANNERS_KEY,
+  DEFAULT_SETTINGS,
+  TEMPLATES_KEY,
+  loadLocal,
+  loadSettings,
+  onLocalChanged,
+  onSettingsChanged,
+  pullFromSync,
+  saveSettings,
+  saveSynced,
+  type Settings,
+} from '../lib/settings'
+import { EMPTY_STORE, allTemplates, loadStore, parseStore, saveStore, templateForUrl, type TemplateStore } from '../lib/templates'
+import { missingRequired } from '../shared/template'
 import { Annotator, type Tool } from './annotator'
 import {
   IconArrow,
@@ -104,6 +119,13 @@ export function App() {
   const [actual, setActual] = useState('')
   const [actualDirty, setActualDirty] = useState(false)
   const [severity, setSeverity] = useState<Severity>('medium')
+  const [templateStore, setTemplateStore] = useState<TemplateStore>(EMPTY_STORE)
+  const [banners, setBanners] = useState<BannerRule[]>([])
+  const [templateId, setTemplateId] = useState<string | null>(null)
+  const [customFields, setCustomFields] = useState<Record<string, string>>({})
+  const [formError, setFormError] = useState('')
+  // When set, the console, network and steps show only what happened after this time (opt-in last-seconds buffer).
+  const [windowSince, setWindowSince] = useState<number | null>(null)
   const [attachments, setAttachments] = useState<PanelAttachment[]>([])
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [tool, setTool] = useState<Tool>('arrow')
@@ -112,7 +134,7 @@ export function App() {
   const [progress, setProgress] = useState('')
   const [recording, setRecording] = useState(false)
   const [elapsed, setElapsed] = useState(0)
-  const [busy, setBusy] = useState<'pdf' | 'zip' | 'save' | null>(null)
+  const [busy, setBusy] = useState<'pdf' | 'zip' | 'html' | 'save' | null>(null)
   const [toasts, setToasts] = useState<Toast[]>([])
   const [reports, setReports] = useState<ReportRow[]>([])
   const [opened, setOpened] = useState<OpenReport | null>(null)
@@ -128,8 +150,13 @@ export function App() {
     void import('./recording')
     pruneOldDrafts().catch(() => undefined)
     listReports().then(setReports).catch(() => undefined)
+    // Settings from another Chrome profile win; settings only on this device are pushed once.
+    pullFromSync().catch(() => undefined)
     loadSettings().then(setSettings).catch(() => undefined)
-    return onSettingsChanged(setSettings)
+    loadStore().then(setTemplateStore).catch(() => undefined)
+    loadLocal<unknown>(BANNERS_KEY, []).then((raw) => setBanners(parseBanners(raw))).catch(() => undefined)
+    const offs = [onSettingsChanged(setSettings), onLocalChanged(TEMPLATES_KEY, (raw) => setTemplateStore(parseStore(raw))), onLocalChanged(BANNERS_KEY, (raw) => setBanners(parseBanners(raw)))]
+    return () => offs.forEach((off) => off())
   }, [])
 
   useEffect(() => {
@@ -187,6 +214,8 @@ export function App() {
           setActual('')
           setActualDirty(false)
           setSeverity('medium')
+          setTemplateId(null)
+          setCustomFields({})
           setAttachments((current) => {
             current.forEach((item) => URL.revokeObjectURL(item.url))
             return []
@@ -202,6 +231,8 @@ export function App() {
         setActual(draft.actual)
         setActualDirty(draft.actualDirty)
         setSeverity(draft.severity)
+        setTemplateId(draft.templateId ?? null)
+        setCustomFields(draft.customFields ?? {})
         const restored: PanelAttachment[] = []
         for (const ref of draft.attachments) {
           const media = await getMedia(ref.id)
@@ -267,7 +298,7 @@ export function App() {
   useEffect(() => {
     if (!hydrated || !tab?.id) return
     const nothingToKeep =
-      !attachments.length && !titleDirty && !stepsDirty && !actualDirty && !expected.trim() && severity === 'medium'
+      !attachments.length && !titleDirty && !stepsDirty && !actualDirty && !expected.trim() && severity === 'medium' && !templateId && !Object.keys(customFields).length
     if (nothingToKeep) return
     const handle = window.setTimeout(() => {
       const draftAttachments: DraftAttachment[] = attachments.map(({ blob: _blob, url: _url, original: _original, ...meta }) => meta)
@@ -283,10 +314,12 @@ export function App() {
         severity,
         attachments: draftAttachments,
         updatedAt: Date.now(),
+        templateId: templateId ?? undefined,
+        customFields: Object.keys(customFields).length ? customFields : undefined,
       }).catch(() => undefined)
     }, 200)
     return () => window.clearTimeout(handle)
-  }, [hydrated, tab?.id, title, titleDirty, steps, stepsDirty, expected, actual, actualDirty, severity, attachments])
+  }, [hydrated, tab?.id, title, titleDirty, steps, stepsDirty, expected, actual, actualDirty, severity, attachments, templateId, customFields])
 
   useEffect(() => {
     if (!tab?.id || !isWebUrl(tab.url)) return
@@ -420,9 +453,15 @@ export function App() {
   }
 
   const selected = attachments.find((item) => item.id === selectedId) ?? null
+  const pageUrl = snapshot?.url || tab?.url || ''
+  const activeTemplate: Template =
+    allTemplates(templateStore).find((item) => item.id === templateId) ?? templateForUrl(templateStore, pageUrl)
+  // The page lists, narrowed to the last N seconds after 'Use last seconds' was pressed.
+  const shownConsole = (snapshot?.console ?? []).filter((row) => windowSince == null || row.at >= windowSince)
+  const shownNetwork = (snapshot?.network ?? []).filter((row) => windowSince == null || row.at >= windowSince)
   const markdown = buildMarkdown(currentInput())
-  const consoleErrors = errorCount(snapshot?.console ?? [])
-  const networkFailed = failedCount(snapshot?.network ?? [])
+  const consoleErrors = errorCount(shownConsole)
+  const networkFailed = failedCount(shownNetwork)
 
   function currentInput(createdAt = Date.now()): ReportInput {
     return {
@@ -433,10 +472,12 @@ export function App() {
       actual,
       url: snapshot?.url || tab?.url || '',
       environment: snapshot?.environment ?? null,
-      console: snapshot?.console ?? [],
-      network: snapshot?.network ?? [],
+      console: shownConsole,
+      network: shownNetwork,
       createdAt,
       attachmentNames: attachments.map((item) => item.name),
+      template: activeTemplate.builtin ? undefined : activeTemplate,
+      customFields: activeTemplate.builtin ? undefined : customFields,
     }
   }
 
@@ -614,8 +655,58 @@ export function App() {
     }
   }
 
+  const bufferMs = settings.bufferSeconds * 1000
+  const bufferCounts = {
+    steps: (snapshot?.steps ?? []).filter((row) => row.at >= Date.now() - bufferMs).length,
+    errors: errorCount((snapshot?.console ?? []).filter((row) => row.at >= Date.now() - bufferMs)),
+  }
+
+  async function useLastSeconds() {
+    if (!tab?.id) return
+    try {
+      const win = (await chrome.tabs.sendMessage(tab.id, { type: 'peekaboo:get-window', ms: bufferMs })) as { steps: { text: string }[] }
+      setWindowSince(Date.now() - bufferMs)
+      setSteps(stepsFromEntries(win.steps))
+      setStepsDirty(true)
+      toast(`Using the last ${settings.bufferSeconds} seconds`)
+    } catch {
+      toast('Could not read the last seconds. Refresh the page and try again.')
+    }
+  }
+
+  function showAll() {
+    setWindowSince(null)
+    setStepsDirty(false)
+    toast('Showing everything captured')
+  }
+
+  async function exportHtml(input: ReportInput, files: { name: string; blob: Blob; mime: string }[]) {
+    setBusy('html')
+    try {
+      const { buildHtml } = await import('../lib/html-report')
+      const html = await buildHtml(input, files)
+      downloadBytes(new TextEncoder().encode(html), 'text/html', `peekaboo-${slugify(input.title)}-${new Date(input.createdAt).toISOString().slice(0, 10)}.html`)
+      toast(html.length > 30_000_000 ? 'HTML downloaded. It is large because of the images.' : 'HTML downloaded')
+    } catch (error) {
+      toast(error instanceof Error ? error.message : 'Could not export the HTML')
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  // A value for every field: what was typed, else the field's default.
+  function fieldInputs(template: Template = activeTemplate): Record<string, string> {
+    return Object.fromEntries(template.fields.map((field) => [field.id, customFields[field.id] ?? field.default ?? '']))
+  }
+
   async function onSave() {
     if (busy) return
+    const missing = missingRequired(activeTemplate, fieldInputs())
+    if (missing.length) {
+      setFormError(`Fill in: ${missing.map((field) => field.label).join(', ')}`)
+      return
+    }
+    setFormError('')
     setBusy('save')
     try {
       const stored = []
@@ -641,6 +732,8 @@ export function App() {
         console: input.console,
         network: input.network,
         attachments: stored,
+        templateId: activeTemplate.builtin ? undefined : activeTemplate.id,
+        customFields: activeTemplate.builtin ? undefined : fieldInputs(),
       })
       // Saved copies have their own media ids, so the draft can start fresh.
       await resetReport()
@@ -706,6 +799,7 @@ export function App() {
     if (tab?.id && isWebUrl(tab.url)) {
       await chrome.tabs.sendMessage(tab.id, { type: 'peekaboo:clear' }).catch(() => undefined)
     }
+    setWindowSince(null)
     const keepSteps = stepsDirty && !everything
     if (!keepSteps) setSteps('')
     setSnapshot((current) =>
@@ -739,6 +833,10 @@ export function App() {
     setActual('')
     setActualDirty(false)
     setSeverity('medium')
+    setTemplateId(null)
+    setCustomFields({})
+    setFormError('')
+    setWindowSince(null)
     setConfirmId(null)
     await clearCaptured(true)
     for (const item of old) await deleteMedia(item.id).catch(() => undefined)
@@ -829,17 +927,17 @@ export function App() {
           }}
           onPdf={() => {
             if (!opened) return
-            const input = inputFromReport(opened.report)
+            const input = inputFromReport(opened.report, templateStore)
             void exportPdf(input, opened.files)
           }}
           onZip={() => {
             if (!opened) return
-            const input = inputFromReport(opened.report)
+            const input = inputFromReport(opened.report, templateStore)
             void exportZip(input, opened.files, opened.report.environment, opened.report.console, opened.report.network)
           }}
           onCopy={() => {
             if (!opened) return
-            void navigator.clipboard.writeText(buildMarkdown(inputFromReport(opened.report))).then(
+            void navigator.clipboard.writeText(buildMarkdown(inputFromReport(opened.report, templateStore))).then(
               () => toast('Copied Markdown'),
               () => toast('Could not copy'),
             )
@@ -1017,7 +1115,7 @@ export function App() {
             <LogList
               testId="console-list"
               empty="No console messages yet."
-              rows={(snapshot?.console ?? []).filter((entry) => entry.level === 'error' || entry.level === 'warn' || entry.level === 'rejection')}
+              rows={shownConsole.filter((entry) => entry.level === 'error' || entry.level === 'warn' || entry.level === 'rejection')}
               render={(entry) => (
                 <span>
                   <span className={entry.level === 'warn' ? 'text-amber-600' : 'text-rose-600'}>{entry.level}</span> {entry.message}
@@ -1034,14 +1132,14 @@ export function App() {
             testId="network-card"
             icon={<IconNetwork className="h-4 w-4 text-violet-600" />}
             title="Network"
-            summary={networkSummary(snapshot?.network ?? [])}
+            summary={networkSummary(shownNetwork)}
             summaryTestId="network-summary"
             badge={networkFailed > 0}
           >
             <LogList
               testId="network-list"
               empty="No requests captured yet."
-              rows={snapshot?.network ?? []}
+              rows={shownNetwork}
               render={(entry) => (
                 <span>
                   <span className="font-extrabold">{entry.method}</span> {shortUrl(entry.url)}{' '}
@@ -1084,6 +1182,22 @@ export function App() {
 
           <section className="rounded-[24px] bg-white p-3 shadow-sm">
             <h2 className="text-sm font-extrabold">Steps to reproduce</h2>
+            {settings.bufferOn && (
+              <div className="mt-2 flex flex-wrap items-center gap-2 rounded-2xl bg-violet-50 px-3 py-2" data-testid="buffer-bar">
+                <p className="text-[11px] font-bold text-violet-800" data-testid="buffer-hint">
+                  Buffer live: {bufferCounts.steps} steps, {bufferCounts.errors} errors in the last {settings.bufferSeconds}s. Steps and logs, not video.
+                </p>
+                {windowSince == null ? (
+                  <button type="button" data-testid="use-last-seconds" className="rounded-xl bg-violet-600 px-2 py-1 text-[11px] font-extrabold text-white" onClick={() => void useLastSeconds()}>
+                    Use last {settings.bufferSeconds} seconds
+                  </button>
+                ) : (
+                  <button type="button" data-testid="show-all" className="rounded-xl bg-slate-200 px-2 py-1 text-[11px] font-extrabold text-slate-700" onClick={showAll}>
+                    Show all
+                  </button>
+                )}
+              </div>
+            )}
             <textarea
               data-testid="steps"
               className="mt-2 min-h-28 w-full rounded-2xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm font-semibold leading-relaxed outline-none focus:border-violet-400"
@@ -1150,6 +1264,64 @@ export function App() {
             </div>
           </section>
 
+          {(templateStore.items.length > 0 || activeTemplate.fields.length > 0) && (
+            <section className="rounded-[24px] bg-white p-3 shadow-sm" data-testid="template-section">
+              <h2 className="text-sm font-extrabold">Template</h2>
+              <select
+                data-testid="template-select"
+                aria-label="Report template"
+                className="mt-2 w-full rounded-2xl border border-slate-200 bg-white px-3 py-2 text-sm font-bold"
+                value={activeTemplate.id}
+                onChange={(event) => setTemplateId(event.currentTarget.value)}
+              >
+                {allTemplates(templateStore).map((item) => (
+                  <option key={item.id} value={item.id}>
+                    {item.name}
+                  </option>
+                ))}
+              </select>
+              {activeTemplate.fields.map((field) => {
+                const value = customFields[field.id] ?? field.default ?? ''
+                const set = (next: string) => setCustomFields((current) => ({ ...current, [field.id]: next }))
+                return (
+                  <label key={field.id} className="mt-3 block text-[11px] font-extrabold uppercase tracking-wide text-slate-400">
+                    {field.label}
+                    {field.required ? ' *' : ''}
+                    {field.type === 'select' ? (
+                      <select
+                        data-testid={`field-${field.id}`}
+                        className="mt-1 w-full rounded-2xl border border-slate-200 bg-white px-3 py-2 text-sm font-semibold normal-case tracking-normal text-slate-800"
+                        value={value}
+                        onChange={(event) => set(event.currentTarget.value)}
+                      >
+                        <option value="">Choose…</option>
+                        {(field.options ?? []).map((option) => (
+                          <option key={option} value={option}>
+                            {option}
+                          </option>
+                        ))}
+                      </select>
+                    ) : (
+                      <input
+                        data-testid={`field-${field.id}`}
+                        type={field.type as 'text'}
+                        className="mt-1 w-full rounded-2xl border border-slate-200 bg-white px-3 py-2 text-sm font-semibold normal-case tracking-normal text-slate-800 outline-none focus:border-violet-400"
+                        value={value}
+                        placeholder={field.placeholder}
+                        onInput={(event) => set(event.currentTarget.value)}
+                      />
+                    )}
+                  </label>
+                )
+              })}
+            </section>
+          )}
+
+          {formError && (
+            <p role="alert" data-testid="form-error" className="rounded-2xl bg-rose-50 px-3 py-2 text-xs font-bold text-rose-700">
+              {formError}
+            </p>
+          )}
           <button
             type="button"
             data-testid="save-report"
@@ -1173,18 +1345,28 @@ export function App() {
               {busy === 'pdf' ? 'Exporting…' : 'Export PDF'}
             </button>
           </div>
-          <button
-            type="button"
-            className="w-full rounded-2xl border border-slate-200 bg-white px-4 py-3 text-sm font-extrabold text-slate-800 shadow-sm disabled:opacity-60"
-            disabled={busy !== null}
-            onClick={() =>
-              void filesForExport().then((files) =>
-                exportZip(currentInput(), files, snapshot?.environment ?? null, snapshot?.console ?? [], snapshot?.network ?? []),
-              )
-            }
-          >
-            {busy === 'zip' ? 'Packing…' : 'Download ZIP'}
-          </button>
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              className="w-full rounded-2xl border border-slate-200 bg-white px-4 py-3 text-sm font-extrabold text-slate-800 shadow-sm disabled:opacity-60"
+              disabled={busy !== null}
+              onClick={() =>
+                void filesForExport().then((files) =>
+                  exportZip(currentInput(), files, snapshot?.environment ?? null, shownConsole, shownNetwork),
+                )
+              }
+            >
+              {busy === 'zip' ? 'Packing…' : 'Download ZIP'}
+            </button>
+            <button
+              type="button"
+              className="w-full rounded-2xl border border-slate-200 bg-white px-4 py-3 text-sm font-extrabold text-slate-800 shadow-sm disabled:opacity-60"
+              disabled={busy !== null}
+              onClick={() => void filesForExport().then((files) => exportHtml(currentInput(), files))}
+            >
+              {busy === 'html' ? 'Building…' : 'Export HTML'}
+            </button>
+          </div>
           <p className="px-1 text-center text-[11px] font-semibold leading-relaxed text-slate-400">
             Exports stay on this device. Hand the ZIP or PDF to whatever tracker you use.
           </p>
@@ -1200,6 +1382,18 @@ export function App() {
           onChange={(next) => void saveSettings(next)}
           onClose={() => setSettingsOpen(false)}
           onClearCaptured={() => void clearCaptured()}
+          templates={templateStore}
+          onTemplates={(next) => {
+            setTemplateStore(next)
+            void saveStore(next)
+          }}
+          banners={banners}
+          onBanners={(next) => {
+            setBanners(next)
+            void saveSynced(BANNERS_KEY, next)
+          }}
+          tabUrl={pageUrl}
+          preview={currentInput()}
         />
       )}
 
@@ -1218,7 +1412,7 @@ function HistoryView(props: {
   reports: ReportRow[]
   opened: OpenReport | null
   confirmId: string | null
-  busy: 'pdf' | 'zip' | 'save' | null
+  busy: 'pdf' | 'zip' | 'html' | 'save' | null
   onOpen: (id: string) => void
   onAskDelete: (id: string | null) => void
   onDelete: (id: string) => void
@@ -1426,8 +1620,12 @@ function shortUrl(value: string): string {
   }
 }
 
-function inputFromReport(report: ReportRow): ReportInput {
+function inputFromReport(report: ReportRow, store: TemplateStore): ReportInput {
+  // A report made with a template that was deleted since falls back to the default layout.
+  const template = report.templateId ? store.items.find((item) => item.id === report.templateId) : undefined
   return {
+    template,
+    customFields: template ? report.customFields : undefined,
     title: report.title,
     severity: report.severity,
     steps: report.steps,
