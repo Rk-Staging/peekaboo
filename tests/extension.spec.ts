@@ -232,6 +232,145 @@ test.describe.serial('Peekaboo panel', () => {
     await expect.poll(() => count('media')).toBe(0)
   })
 
+  test('IndexedDB v1 data survives the upgrade to v2 and the outbox store exists', async () => {
+    await panel.evaluate(
+      () =>
+        new Promise<void>((resolve, reject) => {
+          // Delete the current database (the panel closes its connection on versionchange), then build a v1 one.
+          const del = indexedDB.deleteDatabase('peekaboo')
+          del.onerror = () => reject(del.error)
+          del.onsuccess = () => {
+            const open = indexedDB.open('peekaboo', 1)
+            open.onupgradeneeded = () => {
+              const db = open.result
+              db.createObjectStore('reports', { keyPath: 'id' })
+              db.createObjectStore('media', { keyPath: 'id' })
+              db.createObjectStore('drafts', { keyPath: 'tabId' })
+            }
+            open.onsuccess = () => {
+              const tx = open.result.transaction(['reports', 'media', 'drafts'], 'readwrite')
+              tx.objectStore('media').put({ id: 'v1-m', name: 'v1.png', mime: 'image/png', blob: new Blob(['x'], { type: 'image/png' }) })
+              tx.objectStore('reports').put({
+                id: 'v1-r', createdAt: Date.now(), title: 'Old V1 report', severity: 'low', steps: '', expected: '', actual: '',
+                url: 'http://127.0.0.1:8731/checkout', environment: null, console: [], network: [],
+                attachments: [{ id: 'v1-m', kind: 'screenshot', name: 'v1.png', mime: 'image/png' }],
+              })
+              tx.objectStore('drafts').put({
+                tabId: 424242, title: 'Old draft', titleDirty: true, steps: '', stepsDirty: false, expected: '', actual: '',
+                actualDirty: false, severity: 'low', updatedAt: Date.now(), attachments: [],
+              })
+              tx.oncomplete = () => {
+                open.result.close()
+                resolve()
+              }
+            }
+          }
+        }),
+    )
+    await panel.reload()
+    await panel.getByRole('button', { name: /^History/ }).click()
+    await expect(panel.getByRole('heading', { name: 'Old V1 report' })).toBeVisible()
+    const upgraded = await panel.evaluate(
+      () =>
+        new Promise<{ version: number; stores: string[]; media: number; drafts: number }>((resolve) => {
+          const open = indexedDB.open('peekaboo')
+          open.onsuccess = () => {
+            const db = open.result
+            const tx = db.transaction(['media', 'drafts'])
+            const media = tx.objectStore('media').count()
+            const drafts = tx.objectStore('drafts').count()
+            tx.oncomplete = () =>
+              resolve({ version: db.version, stores: [...db.objectStoreNames], media: media.result, drafts: drafts.result })
+          }
+        }),
+    )
+    expect(upgraded.version).toBe(2)
+    expect(upgraded.stores).toEqual(expect.arrayContaining(['reports', 'media', 'drafts', 'outbox']))
+    expect(upgraded.media).toBeGreaterThanOrEqual(1)
+    expect(upgraded.drafts).toBeGreaterThanOrEqual(1)
+    await panel.getByTestId('delete-all').click()
+    await panel.getByTestId('delete-all-confirm').click()
+    await panel.reload()
+  })
+
+  test('V1 settings are kept and shown after the settings.ts change', async () => {
+    await panel.evaluate(() => chrome.storage.local.set({ settings: { recordMode: 'rolling', recordSeconds: 30 } }))
+    await panel.reload()
+    await panel.getByRole('button', { name: 'Settings' }).click()
+    await expect(panel.getByRole('button', { name: '30 seconds' })).toHaveAttribute('aria-pressed', 'true')
+    await expect(panel.getByRole('button', { name: 'Keep latest clip' })).toHaveAttribute('aria-pressed', 'true')
+    await panel.getByRole('button', { name: '60 seconds' }).click()
+    await expect
+      .poll(() => panel.evaluate(async () => (await chrome.storage.local.get('settings')).settings))
+      .toMatchObject({ recordMode: 'rolling', recordSeconds: 60 })
+    await panel.getByRole('button', { name: 'Stop', exact: true }).click()
+    await panel.getByRole('button', { name: 'Done' }).click()
+    await panel.evaluate(() => chrome.storage.local.remove('settings'))
+  })
+
+  test('annotation toolbar has the new tools; marker, undo and redo work on a seeded image', async () => {
+    const tabId = Number(new URL(panel.url()).searchParams.get('tabId'))
+    await panel.evaluate(
+      (id) =>
+        new Promise<void>((resolve) => {
+          const canvas = document.createElement('canvas')
+          canvas.width = 300
+          canvas.height = 200
+          const ctx = canvas.getContext('2d')!
+          ctx.fillStyle = '#9ad'
+          ctx.fillRect(0, 0, 300, 200)
+          canvas.toBlob((blob) => {
+            const open = indexedDB.open('peekaboo')
+            open.onsuccess = () => {
+              const tx = open.result.transaction(['media', 'drafts'], 'readwrite')
+              tx.objectStore('media').put({ id: 'ann-a', name: 'ann-a.png', mime: 'image/png', blob })
+              tx.objectStore('drafts').put({
+                tabId: id, title: 'Ann', titleDirty: true, steps: '', stepsDirty: false, expected: '', actual: '',
+                actualDirty: false, severity: 'medium', updatedAt: Date.now(),
+                attachments: [{ id: 'ann-a', kind: 'screenshot', name: 'ann-a.png', mime: 'image/png', createdAt: 1, shapes: [] }],
+              })
+              tx.oncomplete = () => resolve()
+            }
+          })
+        }),
+      tabId,
+    )
+    await panel.reload()
+    const bar = panel.getByRole('toolbar', { name: 'Annotation tools' })
+    for (const name of ['Pen', 'Arrow', 'Box', 'Blur', 'Redact', 'Marker', 'Text', 'Text box', 'Crop']) {
+      await expect(bar.getByRole('button', { name, exact: true })).toBeVisible()
+    }
+    await expect(panel.getByTestId('redo')).toBeVisible()
+    await expect(panel.getByTestId('undo')).toBeDisabled()
+    await bar.getByRole('button', { name: 'Marker', exact: true }).click()
+    const canvas = panel.getByTestId('annotator')
+    await canvas.click({ position: { x: 60, y: 40 } })
+    await canvas.click({ position: { x: 120, y: 80 } })
+    await expect(panel.getByTestId('undo')).toBeEnabled()
+    await expect(panel.getByTestId('redo')).toBeDisabled()
+    const shapesInDraft = () =>
+      panel.evaluate(
+        (id) =>
+          new Promise<{ type: string; n?: number }[]>((resolve) => {
+            const open = indexedDB.open('peekaboo')
+            open.onsuccess = () => {
+              const req = open.result.transaction('drafts').objectStore('drafts').get(id)
+              req.onsuccess = () => resolve(req.result?.attachments?.[0]?.shapes ?? [])
+            }
+          }),
+        tabId,
+      )
+    await expect.poll(shapesInDraft).toMatchObject([{ type: 'marker', n: 1 }, { type: 'marker', n: 2 }])
+    await panel.getByTestId('undo').click()
+    await expect.poll(shapesInDraft).toMatchObject([{ type: 'marker', n: 1 }])
+    await expect(panel.getByTestId('redo')).toBeEnabled()
+    await panel.getByTestId('redo').click()
+    await expect.poll(shapesInDraft).toMatchObject([{ type: 'marker', n: 1 }, { type: 'marker', n: 2 }])
+    await panel.getByTestId('clear-all').click()
+    await panel.getByTestId('clear-all-confirm').click()
+    await expect.poll(() => count('media')).toBe(0)
+  })
+
   test('keeps long console messages whole', async () => {
     const long = 'L'.repeat(1500)
     await demo.evaluate((message) => console.error(message), long)

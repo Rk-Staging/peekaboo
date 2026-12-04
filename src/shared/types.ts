@@ -37,6 +37,17 @@ export type EnvironmentInfo = {
   timezone: string
   url: string
   title: string
+  /** Page zoom: visualViewport.scale (pinch), else 1. */
+  zoom?: number
+  /** navigator.languages joined. */
+  locale?: string
+  /** Key NAMES only, never values. Cookie names are non-HttpOnly ones from document.cookie. */
+  cookieKeys?: string[]
+  localStorageKeys?: string[]
+  sessionStorageKeys?: string[]
+  /** Set when the page blocks storage access (SecurityError). */
+  storageKeysUnavailable?: boolean
+  colorScheme?: 'light' | 'dark' | 'unknown'
 }
 
 export type Snapshot = {
@@ -61,6 +72,9 @@ export type PageMetrics = {
 export type AttachmentKind = 'screenshot' | 'fullpage' | 'video'
 
 export type Shape =
+  | { type: 'redact'; color: string; x: number; y: number; w: number; h: number }
+  | { type: 'marker'; n: number; color: string; x: number; y: number }
+  | { type: 'textbox'; color: string; size: number; x: number; y: number; w: number; h: number; text: string }
   | { type: 'pen'; color: string; size: number; points: { x: number; y: number }[] }
   | { type: 'arrow'; color: string; size: number; x1: number; y1: number; x2: number; y2: number }
   | { type: 'rect'; color: string; size: number; x: number; y: number; w: number; h: number }

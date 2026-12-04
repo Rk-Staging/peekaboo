@@ -1,26 +1,31 @@
 import { useEffect, useRef, useState } from 'preact/hooks'
 import type { Shape } from '../shared/types'
-import { PEN_COLOR, loadImage, normalizeBox, paintShapes } from '../lib/annotate'
+import { MARKER_COLOR, PEN_COLOR, REDACT_COLOR, loadImage, normalizeBox, paintShapes, type CropRect } from '../lib/annotate'
 
-export type Tool = 'pen' | 'arrow' | 'rect' | 'blur' | 'text'
+export type Tool = 'pen' | 'arrow' | 'rect' | 'blur' | 'redact' | 'marker' | 'text' | 'textbox' | 'crop'
 
 type Props = {
   url: string
   shapes: Shape[]
   tool: Tool
   onChange: (shapes: Shape[]) => void
+  onCrop: (crop: CropRect) => void
 }
 
 type Point = { x: number; y: number }
+type Box = { x: number; y: number; w: number; h: number }
 
-export function Annotator({ url, shapes, tool, onChange }: Props) {
+export function Annotator({ url, shapes, tool, onChange, onCrop }: Props) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const imageRef = useRef<HTMLImageElement | null>(null)
   const shapesRef = useRef(shapes)
   const draftRef = useRef<Shape | null>(null)
+  const cropRef = useRef<Box | null>(null)
   const originRef = useRef<Point | null>(null)
   const [aspect, setAspect] = useState('16 / 10')
   const [editing, setEditing] = useState<Point | null>(null)
+  const [boxEditing, setBoxEditing] = useState<Box | null>(null)
+  const [crop, setCrop] = useState<Box | null>(null)
   const textGuard = useRef(false)
   shapesRef.current = shapes
 
@@ -42,6 +47,25 @@ export function Annotator({ url, shapes, tool, onChange }: Props) {
     if (!ctx) return
     const drawn = draftRef.current ? [...shapesRef.current, draftRef.current] : shapesRef.current
     paintShapes(ctx, image, canvas.width, canvas.height, drawn)
+    const box = cropRef.current
+    if (box && box.w > 0 && box.h > 0) {
+      // Dim everything outside the crop and outline what stays.
+      const x = box.x * canvas.width
+      const y = box.y * canvas.height
+      const w = box.w * canvas.width
+      const h = box.h * canvas.height
+      ctx.save()
+      ctx.fillStyle = 'rgba(15,10,30,0.55)'
+      ctx.beginPath()
+      ctx.rect(0, 0, canvas.width, canvas.height)
+      ctx.rect(x, y, w, h)
+      ctx.fill('evenodd')
+      ctx.strokeStyle = '#ffffff'
+      ctx.setLineDash([8, 6])
+      ctx.lineWidth = 2
+      ctx.strokeRect(x, y, w, h)
+      ctx.restore()
+    }
   }
 
   useEffect(() => {
@@ -68,6 +92,37 @@ export function Annotator({ url, shapes, tool, onChange }: Props) {
     return () => observer.disconnect()
   }, [shapes, aspect])
 
+  // Leaving the crop tool, or switching image, drops an unconfirmed crop.
+  useEffect(() => {
+    cropRef.current = null
+    setCrop(null)
+    paint()
+  }, [tool, url])
+
+  useEffect(() => {
+    if (!crop) return
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Enter') confirmCrop()
+      if (event.key === 'Escape') cancelCrop()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [crop])
+
+  function confirmCrop() {
+    const box = cropRef.current
+    cropRef.current = null
+    setCrop(null)
+    if (box && box.w > 0.02 && box.h > 0.02) onCrop(box)
+    else paint()
+  }
+
+  function cancelCrop() {
+    cropRef.current = null
+    setCrop(null)
+    paint()
+  }
+
   function locate(event: PointerEvent): Point {
     const canvas = canvasRef.current
     if (!canvas) return { x: 0, y: 0 }
@@ -79,7 +134,7 @@ export function Annotator({ url, shapes, tool, onChange }: Props) {
   }
 
   function onPointerDown(event: PointerEvent) {
-    if (tool === 'text' || editing) return
+    if (tool === 'text' || editing || boxEditing) return
     const canvas = canvasRef.current
     if (!canvas) return
     canvas.setPointerCapture(event.pointerId)
@@ -90,17 +145,30 @@ export function Annotator({ url, shapes, tool, onChange }: Props) {
       draftRef.current = { type: 'arrow', color: PEN_COLOR, size: 0.007, x1: start.x, y1: start.y, x2: start.x, y2: start.y }
     } else if (tool === 'rect') {
       draftRef.current = { type: 'rect', color: '#6d4dff', size: 0.006, x: start.x, y: start.y, w: 0, h: 0 }
-    } else {
+    } else if (tool === 'redact') {
+      draftRef.current = { type: 'redact', color: REDACT_COLOR, x: start.x, y: start.y, w: 0, h: 0 }
+    } else if (tool === 'textbox') {
+      draftRef.current = { type: 'rect', color: '#6d4dff', size: 0.004, x: start.x, y: start.y, w: 0, h: 0 }
+    } else if (tool === 'crop') {
+      cropRef.current = { x: start.x, y: start.y, w: 0, h: 0 }
+      setCrop(null)
+    } else if (tool === 'blur') {
       draftRef.current = { type: 'blur', x: start.x, y: start.y, w: 0, h: 0 }
     }
     paint()
   }
 
   function onPointerMove(event: PointerEvent) {
-    const draft = draftRef.current
     const origin = originRef.current
-    if (!draft || !origin) return
+    if (!origin) return
     const next = locate(event)
+    if (tool === 'crop') {
+      cropRef.current = normalizeBox(origin.x, origin.y, next.x, next.y)
+      paint()
+      return
+    }
+    const draft = draftRef.current
+    if (!draft) return
     if (draft.type === 'pen') {
       const last = draft.points[draft.points.length - 1]
       if (Math.hypot(next.x - last.x, next.y - last.y) < 0.004) return
@@ -109,6 +177,8 @@ export function Annotator({ url, shapes, tool, onChange }: Props) {
       draftRef.current = { ...draft, x2: next.x, y2: next.y }
     } else if (draft.type === 'rect') {
       draftRef.current = { type: 'rect', color: draft.color, size: draft.size, ...normalizeBox(origin.x, origin.y, next.x, next.y) }
+    } else if (draft.type === 'redact') {
+      draftRef.current = { type: 'redact', color: draft.color, ...normalizeBox(origin.x, origin.y, next.x, next.y) }
     } else if (draft.type === 'blur') {
       draftRef.current = { type: 'blur', ...normalizeBox(origin.x, origin.y, next.x, next.y) }
     }
@@ -122,14 +192,38 @@ export function Annotator({ url, shapes, tool, onChange }: Props) {
       setEditing(here)
       return
     }
+    if (tool === 'marker') {
+      // A click drops a numbered marker. The number is set when the shapes are committed.
+      if (originRef.current) onChange([...shapesRef.current, { type: 'marker', n: 0, color: MARKER_COLOR, x: here.x, y: here.y }])
+      originRef.current = null
+      return
+    }
+    if (tool === 'crop') {
+      originRef.current = null
+      const box = cropRef.current
+      if (box && box.w > 0.02 && box.h > 0.02) setCrop(box)
+      else {
+        cropRef.current = null
+        paint()
+      }
+      return
+    }
     const draft = draftRef.current
     draftRef.current = null
     originRef.current = null
     if (!draft) return
+    if (tool === 'textbox' && draft.type === 'rect') {
+      if (draft.w > 0.04 && draft.h > 0.03) {
+        textGuard.current = false
+        setBoxEditing({ x: draft.x, y: draft.y, w: draft.w, h: draft.h })
+      }
+      paint()
+      return
+    }
     const bigEnough =
       (draft.type === 'pen' && draft.points.length > 0) ||
       (draft.type === 'arrow' && Math.hypot(draft.x2 - draft.x1, draft.y2 - draft.y1) > 0.01) ||
-      ((draft.type === 'rect' || draft.type === 'blur') && draft.w > 0.01 && draft.h > 0.01)
+      ((draft.type === 'rect' || draft.type === 'blur' || draft.type === 'redact') && draft.w > 0.01 && draft.h > 0.01)
     if (bigEnough) onChange([...shapesRef.current, draft])
     else paint()
   }
@@ -142,6 +236,16 @@ export function Annotator({ url, shapes, tool, onChange }: Props) {
     const text = value.trim()
     if (!at || !text) return
     onChange([...shapesRef.current, { type: 'text', color: '#241b38', size: 0.05, x: at.x, y: at.y, text }])
+  }
+
+  function commitBox(value: string) {
+    if (textGuard.current) return
+    textGuard.current = true
+    const box = boxEditing
+    setBoxEditing(null)
+    const text = value.trim()
+    if (!box || !text) return
+    onChange([...shapesRef.current, { type: 'textbox', color: '#241b38', size: 0.028, text, ...box }])
   }
 
   return (
@@ -175,6 +279,32 @@ export function Annotator({ url, shapes, tool, onChange }: Props) {
           }}
           onBlur={(event) => commitText(event.currentTarget.value)}
         />
+      )}
+      {boxEditing && (
+        <textarea
+          autoFocus
+          aria-label="Text box content"
+          className="absolute z-10 resize-none rounded-lg border-2 border-violet-500 bg-white p-1 text-sm font-semibold shadow"
+          style={{ left: `${boxEditing.x * 100}%`, top: `${boxEditing.y * 100}%`, width: `${boxEditing.w * 100}%`, height: `${boxEditing.h * 100}%` }}
+          onKeyDown={(event) => {
+            if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) commitBox(event.currentTarget.value)
+            if (event.key === 'Escape') {
+              textGuard.current = true
+              setBoxEditing(null)
+            }
+          }}
+          onBlur={(event) => commitBox(event.currentTarget.value)}
+        />
+      )}
+      {crop && (
+        <div className="absolute bottom-2 right-2 z-10 flex gap-2" role="group" aria-label="Crop">
+          <button type="button" data-testid="crop-confirm" className="rounded-full bg-emerald-600 px-3 py-1 text-xs font-extrabold text-white shadow" onClick={confirmCrop}>
+            ✓ Crop
+          </button>
+          <button type="button" data-testid="crop-cancel" className="rounded-full bg-slate-800 px-3 py-1 text-xs font-extrabold text-white shadow" onClick={cancelCrop}>
+            Cancel
+          </button>
+        </div>
       )}
     </div>
   )

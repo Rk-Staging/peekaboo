@@ -27,11 +27,31 @@ export function paintShapes(
 }
 
 function drawShape(ctx: CanvasRenderingContext2D, shape: Shape, width: number, height: number): void {
-  if (shape.type === 'pen') drawPen(ctx, shape, width, height)
-  else if (shape.type === 'arrow') drawArrow(ctx, shape, width, height)
-  else if (shape.type === 'rect') drawRect(ctx, shape, width, height)
-  else if (shape.type === 'text') drawText(ctx, shape, width, height)
-  else drawBlur(ctx, shape, width, height)
+  switch (shape.type) {
+    case 'pen':
+      return drawPen(ctx, shape, width, height)
+    case 'arrow':
+      return drawArrow(ctx, shape, width, height)
+    case 'rect':
+      return drawRect(ctx, shape, width, height)
+    case 'text':
+      return drawText(ctx, shape, width, height)
+    case 'blur':
+      return drawBlur(ctx, shape, width, height)
+    case 'redact':
+      return drawRedact(ctx, shape, width, height)
+    case 'marker':
+      return drawMarker(ctx, shape, width, height)
+    case 'textbox':
+      return drawTextbox(ctx, shape, width, height)
+    default:
+      // A new Shape type that is not drawn here fails to compile, so exports cannot silently drop it.
+      return assertNever(shape)
+  }
+}
+
+export function assertNever(value: never): never {
+  throw new Error(`Unknown annotation shape: ${JSON.stringify(value)}`)
 }
 
 function drawPen(
@@ -199,4 +219,180 @@ export async function toJpegBytes(blob: Blob): Promise<Uint8Array> {
   } finally {
     URL.revokeObjectURL(url)
   }
+}
+
+export const REDACT_COLOR = '#111111'
+export const MARKER_COLOR = '#e11d48'
+
+/** Solid fill for emails, tokens and account numbers. Unlike blur, nothing of the original shows through. */
+function drawRedact(ctx: CanvasRenderingContext2D, shape: Extract<Shape, { type: 'redact' }>, width: number, height: number): void {
+  const w = shape.w * width
+  const h = shape.h * height
+  if (w < 2 || h < 2) return
+  ctx.save()
+  ctx.fillStyle = shape.color
+  ctx.beginPath()
+  ctx.roundRect(shape.x * width, shape.y * height, w, h, Math.min(6, w / 4, h / 4))
+  ctx.fill()
+  ctx.restore()
+}
+
+function drawMarker(ctx: CanvasRenderingContext2D, shape: Extract<Shape, { type: 'marker' }>, width: number, height: number): void {
+  const radius = Math.max(11, width * 0.022)
+  const x = shape.x * width
+  const y = shape.y * height
+  ctx.save()
+  ctx.fillStyle = shape.color
+  ctx.strokeStyle = '#ffffff'
+  ctx.lineWidth = Math.max(2, radius / 6)
+  ctx.beginPath()
+  ctx.arc(x, y, radius, 0, Math.PI * 2)
+  ctx.fill()
+  ctx.stroke()
+  ctx.fillStyle = '#ffffff'
+  ctx.font = `800 ${radius * 1.15}px Nunito, sans-serif`
+  ctx.textAlign = 'center'
+  ctx.textBaseline = 'middle'
+  ctx.fillText(String(shape.n), x, y + radius * 0.06)
+  ctx.restore()
+}
+
+/** Splits text into lines that fit maxWidth. Long words are cut. */
+export function wrapText(measure: (text: string) => number, text: string, maxWidth: number): string[] {
+  const lines: string[] = []
+  for (const paragraph of text.split('\n')) {
+    let line = ''
+    for (const word of paragraph.split(/\s+/).filter(Boolean)) {
+      const next = line ? `${line} ${word}` : word
+      if (measure(next) <= maxWidth) {
+        line = next
+        continue
+      }
+      if (line) lines.push(line)
+      let chunk = ''
+      for (const character of word) {
+        if (chunk && measure(chunk + character) > maxWidth) {
+          lines.push(chunk)
+          chunk = character
+        } else chunk += character
+      }
+      line = chunk
+    }
+    lines.push(line)
+  }
+  return lines
+}
+
+function drawTextbox(ctx: CanvasRenderingContext2D, shape: Extract<Shape, { type: 'textbox' }>, width: number, height: number): void {
+  const fontSize = Math.max(12, shape.size * width)
+  const x = shape.x * width
+  const y = shape.y * height
+  const w = shape.w * width
+  const h = shape.h * height
+  const pad = fontSize * 0.4
+  ctx.save()
+  ctx.fillStyle = 'rgba(255,255,255,0.92)'
+  ctx.strokeStyle = shape.color
+  ctx.lineWidth = Math.max(2, fontSize / 9)
+  ctx.beginPath()
+  ctx.roundRect(x, y, w, h, 6)
+  ctx.fill()
+  ctx.stroke()
+  ctx.font = `700 ${fontSize}px Nunito, sans-serif`
+  ctx.textBaseline = 'top'
+  ctx.fillStyle = shape.color
+  ctx.beginPath()
+  ctx.rect(x, y, w, h)
+  ctx.clip()
+  const lines = wrapText((value) => ctx.measureText(value).width, shape.text, Math.max(1, w - pad * 2))
+  lines.forEach((line, index) => ctx.fillText(line, x + pad, y + pad + index * fontSize * 1.25))
+  ctx.restore()
+}
+
+/** Marker numbers follow placement order among markers only. Call after any add, undo, redo or crop. */
+export function renumberMarkers(shapes: Shape[]): Shape[] {
+  let n = 0
+  return shapes.map((shape) => (shape.type === 'marker' ? { ...shape, n: ++n } : shape))
+}
+
+export type CropRect = { x: number; y: number; w: number; h: number }
+
+/**
+ * Maps shapes from the old image to a cropped image. `crop` is relative (0-1) to the old image.
+ * Shapes that end up fully outside are dropped; the rest keep their place on the same pixels.
+ * shortcut: sizes are relative to image width, so they are divided by crop.w; image aspect changes are not corrected for pen widths.
+ */
+export function remapShapesForCrop(shapes: Shape[], crop: CropRect): Shape[] {
+  const px = (x: number) => (x - crop.x) / crop.w
+  const py = (y: number) => (y - crop.y) / crop.h
+  const inside = (x: number, y: number) => x >= 0 && x <= 1 && y >= 0 && y <= 1
+  const box = (s: { x: number; y: number; w: number; h: number }) => {
+    const x = px(s.x)
+    const y = py(s.y)
+    const w = s.w / crop.w
+    const h = s.h / crop.h
+    return x + w < 0 || y + h < 0 || x > 1 || y > 1 ? null : { x, y, w, h }
+  }
+  const out: Shape[] = []
+  for (const shape of shapes) {
+    switch (shape.type) {
+      case 'pen': {
+        const points = shape.points.map((p) => ({ x: px(p.x), y: py(p.y) }))
+        if (points.some((p) => inside(p.x, p.y))) out.push({ ...shape, size: shape.size / crop.w, points })
+        break
+      }
+      case 'arrow': {
+        const next = { ...shape, size: shape.size / crop.w, x1: px(shape.x1), y1: py(shape.y1), x2: px(shape.x2), y2: py(shape.y2) }
+        if (inside(next.x1, next.y1) || inside(next.x2, next.y2)) out.push(next)
+        break
+      }
+      case 'rect':
+      case 'textbox': {
+        const b = box(shape)
+        if (b) out.push({ ...shape, size: shape.size / crop.w, ...b })
+        break
+      }
+      case 'blur':
+      case 'redact': {
+        const b = box(shape)
+        if (b) out.push({ ...shape, ...b })
+        break
+      }
+      case 'text': {
+        const x = px(shape.x)
+        const y = py(shape.y)
+        if (inside(x, y)) out.push({ ...shape, size: shape.size / crop.w, x, y })
+        break
+      }
+      case 'marker': {
+        const x = px(shape.x)
+        const y = py(shape.y)
+        if (inside(x, y)) out.push({ ...shape, x, y })
+        break
+      }
+      default:
+        assertNever(shape)
+    }
+  }
+  return renumberMarkers(out)
+}
+
+/** Cuts a rectangle (relative 0-1) out of an image and returns it as a PNG. */
+export async function cropImage(url: string, crop: CropRect): Promise<Blob> {
+  const image = await loadImage(url)
+  const sw = image.naturalWidth || image.width
+  const sh = image.naturalHeight || image.height
+  const x = Math.round(crop.x * sw)
+  const y = Math.round(crop.y * sh)
+  const w = Math.max(1, Math.min(sw - x, Math.round(crop.w * sw)))
+  const h = Math.max(1, Math.min(sh - y, Math.round(crop.h * sh)))
+  const canvas = document.createElement('canvas')
+  canvas.width = w
+  canvas.height = h
+  const ctx = canvas.getContext('2d')
+  if (!ctx) throw new Error('Could not crop the screenshot')
+  ctx.drawImage(image, x, y, w, h, 0, 0, w, h)
+  const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png'))
+  if (!blob) throw new Error('Could not crop the screenshot')
+  return blob
 }

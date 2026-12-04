@@ -127,3 +127,37 @@ export function IconChevron({ className, open }: IconProps & { open?: boolean })
     </svg>
   )
 }
+
+export function IconRedact({ className }: IconProps) {
+  return (
+    <svg viewBox="0 0 24 24" className={base(className)} fill="currentColor" aria-hidden="true">
+      <rect x="4" y="8" width="16" height="8" rx="2" />
+    </svg>
+  )
+}
+
+export function IconMarker({ className }: IconProps) {
+  return (
+    <svg viewBox="0 0 24 24" className={base(className)} fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+      <circle cx="12" cy="12" r="8" />
+      <path d="M10.4 10.2 12.4 9v6.2" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  )
+}
+
+export function IconCrop({ className }: IconProps) {
+  return (
+    <svg viewBox="0 0 24 24" className={base(className)} fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+      <path d="M7 3v13a1 1 0 0 0 1 1h13M3 7h13a1 1 0 0 1 1 1v13" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  )
+}
+
+export function IconTextBox({ className }: IconProps) {
+  return (
+    <svg viewBox="0 0 24 24" className={base(className)} fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+      <rect x="3.5" y="5" width="17" height="14" rx="2" />
+      <path d="M8 10h8M8 14h5" strokeLinecap="round" />
+    </svg>
+  )
+}

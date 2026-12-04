@@ -16,7 +16,8 @@ import {
   uniqueName,
 } from '../shared/format'
 import { buildMarkdown } from '../shared/markdown'
-import { flattenImage, toJpegBytes } from '../lib/annotate'
+import { cropImage, flattenImage, remapShapesForCrop, toJpegBytes, type CropRect } from '../lib/annotate'
+import { commit, emptyHistory, redo as redoHistory, undo as undoHistory, type History } from '../lib/history'
 import {
   deleteMedia,
   deleteAllReports,
@@ -34,10 +35,15 @@ import {
   type ReportRow,
 } from '../lib/db'
 import { captureFullPage, captureVisible } from '../lib/capture'
+import { DEFAULT_SETTINGS, loadSettings, onSettingsChanged, saveSettings, type Settings } from '../lib/settings'
 import { Annotator, type Tool } from './annotator'
 import {
   IconArrow,
   IconBlur,
+  IconCrop,
+  IconMarker,
+  IconRedact,
+  IconTextBox,
   IconBox,
   IconBrowser,
   IconCamera,
@@ -51,11 +57,10 @@ import {
   IconText,
 } from './icons'
 import { Mascot } from './mascot'
-import type { RecordMode } from './recording'
+import { SettingsPanel } from './settings-panel'
 
-type Settings = { recordMode: RecordMode; recordSeconds: 30 | 60 }
-
-type PanelAttachment = DraftAttachment & { blob: Blob; url: string }
+// original keeps the uncropped image (and its marks) in memory so Reset crop works until the panel closes.
+type PanelAttachment = DraftAttachment & { blob: Blob; url: string; original?: { blob: Blob; shapes: Shape[] } }
 
 type Toast = { id: string; text: string }
 
@@ -69,7 +74,11 @@ const TOOLS: { id: Tool; label: string; icon: typeof IconPen; tint: string }[] =
   { id: 'arrow', label: 'Arrow', icon: IconArrow, tint: 'text-emerald-600' },
   { id: 'rect', label: 'Box', icon: IconBox, tint: 'text-blue-600' },
   { id: 'blur', label: 'Blur', icon: IconBlur, tint: 'text-violet-600' },
+  { id: 'redact', label: 'Redact', icon: IconRedact, tint: 'text-slate-800' },
+  { id: 'marker', label: 'Marker', icon: IconMarker, tint: 'text-rose-600' },
   { id: 'text', label: 'Text', icon: IconText, tint: 'text-amber-600' },
+  { id: 'textbox', label: 'Text box', icon: IconTextBox, tint: 'text-amber-700' },
+  { id: 'crop', label: 'Crop', icon: IconCrop, tint: 'text-emerald-700' },
 ]
 
 const SEVERITY_CLASS: Record<Severity, { on: string; off: string }> = {
@@ -85,7 +94,7 @@ export function App() {
   const [pageError, setPageError] = useState<'missing' | null>(null)
   const [view, setView] = useState<'report' | 'history'>('report')
   const [settingsOpen, setSettingsOpen] = useState(false)
-  const [settings, setSettings] = useState<Settings>({ recordMode: 'max', recordSeconds: 60 })
+  const [settings, setSettings] = useState<Settings>(DEFAULT_SETTINGS)
   const [title, setTitle] = useState('')
   const [titleDirty, setTitleDirty] = useState(false)
   const [steps, setSteps] = useState('')
@@ -109,34 +118,18 @@ export function App() {
   const [confirmId, setConfirmId] = useState<string | null>(null)
   const recorderRef = useRef<{ stop: () => Promise<Blob | null> } | null>(null)
   const attachmentsRef = useRef(attachments)
-  const settingsReady = useRef(false)
   attachmentsRef.current = attachments
+  const selectedIdRef = useRef(selectedId)
+  selectedIdRef.current = selectedId
+  const histories = useRef<Record<string, History>>({})
 
   useEffect(() => {
     void import('./recording')
     pruneOldDrafts().catch(() => undefined)
     listReports().then(setReports).catch(() => undefined)
-    chrome.storage.local
-      .get('settings')
-      .then((stored) => {
-        const value = stored.settings as Partial<Settings> | undefined
-        if (value) {
-          setSettings({
-            recordMode: value.recordMode === 'rolling' ? 'rolling' : 'max',
-            recordSeconds: value.recordSeconds === 30 ? 30 : 60,
-          })
-        }
-      })
-      .catch(() => undefined)
-      .finally(() => {
-        settingsReady.current = true
-      })
+    loadSettings().then(setSettings).catch(() => undefined)
+    return onSettingsChanged(setSettings)
   }, [])
-
-  useEffect(() => {
-    if (!settingsReady.current) return
-    chrome.storage.local.set({ settings }).catch(() => undefined)
-  }, [settings])
 
   useEffect(() => {
     const params = new URLSearchParams(location.search)
@@ -239,7 +232,7 @@ export function App() {
       !attachments.length && !titleDirty && !stepsDirty && !actualDirty && !expected.trim() && severity === 'medium'
     if (nothingToKeep) return
     const handle = window.setTimeout(() => {
-      const draftAttachments: DraftAttachment[] = attachments.map(({ blob: _blob, url: _url, ...meta }) => meta)
+      const draftAttachments: DraftAttachment[] = attachments.map(({ blob: _blob, url: _url, original: _original, ...meta }) => meta)
       saveDraft({
         tabId: tab.id!,
         title,
@@ -314,17 +307,73 @@ export function App() {
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (!(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== 'z') return
+      if (!(event.ctrlKey || event.metaKey)) return
+      const key = event.key.toLowerCase()
+      if (key !== 'z' && key !== 'y') return
       const target = event.target
       if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) return
       event.preventDefault()
-      setAttachments((current) =>
-        current.map((item) => (item.id === selectedId ? { ...item, shapes: item.shapes.slice(0, -1) } : item)),
-      )
+      if (key === 'y' || event.shiftKey) stepHistory('redo')
+      else stepHistory('undo')
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [selectedId])
+
+  // One undo/redo stack per attachment, so switching thumbnails keeps each one.
+  function setShapes(id: string, next: Shape[]) {
+    const item = attachmentsRef.current.find((entry) => entry.id === id)
+    if (!item) return
+    const result = commit(histories.current[id] ?? emptyHistory, item.shapes, next)
+    histories.current[id] = result.history
+    setAttachments((current) => current.map((entry) => (entry.id === id ? { ...entry, shapes: result.shapes } : entry)))
+  }
+
+  function stepHistory(direction: 'undo' | 'redo') {
+    const item = attachmentsRef.current.find((entry) => entry.id === selectedIdRef.current)
+    if (!item) return
+    const history = histories.current[item.id] ?? emptyHistory
+    const result = direction === 'undo' ? undoHistory(history, item.shapes) : redoHistory(history, item.shapes)
+    if (!result) return
+    histories.current[item.id] = result.history
+    setAttachments((current) => current.map((entry) => (entry.id === item.id ? { ...entry, shapes: result.shapes } : entry)))
+  }
+
+  async function applyCrop(crop: CropRect) {
+    const item = attachmentsRef.current.find((entry) => entry.id === selectedIdRef.current)
+    if (!item) return
+    try {
+      const blob = await cropImage(item.url, crop)
+      await putMedia({ id: item.id, name: item.name, mime: 'image/png', blob })
+      const url = URL.createObjectURL(blob)
+      URL.revokeObjectURL(item.url)
+      histories.current[item.id] = emptyHistory
+      const original = item.original ?? { blob: item.blob, shapes: item.shapes }
+      setAttachments((current) =>
+        current.map((entry) =>
+          entry.id === item.id
+            ? { ...entry, blob, url, mime: 'image/png', original, shapes: remapShapesForCrop(entry.shapes, crop) }
+            : entry,
+        ),
+      )
+      toast('Cropped')
+    } catch (error) {
+      toast(error instanceof Error ? error.message : 'Could not crop the image')
+    }
+  }
+
+  async function resetCrop() {
+    const item = attachmentsRef.current.find((entry) => entry.id === selectedIdRef.current)
+    if (!item?.original) return
+    const { blob, shapes } = item.original
+    await putMedia({ id: item.id, name: item.name, mime: blob.type || 'image/png', blob })
+    const url = URL.createObjectURL(blob)
+    URL.revokeObjectURL(item.url)
+    histories.current[item.id] = emptyHistory
+    setAttachments((current) =>
+      current.map((entry) => (entry.id === item.id ? { ...entry, blob, url, shapes, original: undefined } : entry)),
+    )
+  }
 
   function toast(text: string) {
     const id = crypto.randomUUID()
@@ -860,18 +909,31 @@ export function App() {
           <section className="rounded-[24px] bg-white p-3 shadow-sm">
             <div className="flex items-center justify-between">
               <h2 className="text-sm font-extrabold">Annotation</h2>
-              <button
-                type="button"
-                className="text-xs font-extrabold text-violet-700 disabled:text-slate-300"
-                disabled={!selected || !selected.shapes.length}
-                onClick={() =>
-                  setAttachments((current) =>
-                    current.map((item) => (item.id === selectedId ? { ...item, shapes: item.shapes.slice(0, -1) } : item)),
-                  )
-                }
-              >
-                Undo
-              </button>
+              <div className="flex gap-3">
+                {selected?.original && (
+                  <button type="button" data-testid="reset-crop" className="text-xs font-extrabold text-violet-700" onClick={() => void resetCrop()}>
+                    Reset crop
+                  </button>
+                )}
+                <button
+                  type="button"
+                  data-testid="undo"
+                  className="text-xs font-extrabold text-violet-700 disabled:text-slate-300"
+                  disabled={!selected || !(histories.current[selected.id]?.past.length)}
+                  onClick={() => stepHistory('undo')}
+                >
+                  Undo
+                </button>
+                <button
+                  type="button"
+                  data-testid="redo"
+                  className="text-xs font-extrabold text-violet-700 disabled:text-slate-300"
+                  disabled={!selected || !(histories.current[selected.id]?.future.length)}
+                  onClick={() => stepHistory('redo')}
+                >
+                  Redo
+                </button>
+              </div>
             </div>
             <div className="mt-2 grid grid-cols-5 gap-1.5" role="toolbar" aria-label="Annotation tools">
               {TOOLS.map((item) => {
@@ -896,9 +958,8 @@ export function App() {
                 url={selected.url}
                 shapes={selected.shapes}
                 tool={tool}
-                onChange={(shapes: Shape[]) =>
-                  setAttachments((current) => current.map((item) => (item.id === selected.id ? { ...item, shapes } : item)))
-                }
+                onChange={(shapes: Shape[]) => setShapes(selected.id, shapes)}
+                onCrop={(crop) => void applyCrop(crop)}
               />
             ) : selected?.mime.startsWith('video/') ? (
               <video data-testid="recording-preview" className="mt-3 w-full rounded-2xl bg-black" src={selected.url} controls />
@@ -1090,51 +1151,12 @@ export function App() {
       )}
 
       {settingsOpen && (
-        <div className="fixed inset-0 z-20" role="dialog" aria-label="Settings">
-          <button type="button" className="absolute inset-0 bg-slate-900/40" aria-label="Close settings" onClick={() => setSettingsOpen(false)} />
-          <div className="absolute inset-x-3 top-16 rounded-[24px] bg-white p-4 shadow-2xl">
-            <div className="flex items-center justify-between">
-              <h2 className="text-base font-extrabold">Settings</h2>
-              <button type="button" className="text-sm font-extrabold text-slate-400" onClick={() => setSettingsOpen(false)}>
-                Done
-              </button>
-            </div>
-            <p className="mt-1 text-xs font-semibold text-slate-500">Peekaboo {chrome.runtime.getManifest().version}. Nothing is uploaded.</p>
-            <fieldset className="mt-4">
-              <legend className="text-[11px] font-extrabold uppercase tracking-wide text-slate-400">Recording length</legend>
-              <div className="mt-2 grid grid-cols-2 gap-2">
-                {[30, 60].map((seconds) => (
-                  <button
-                    key={seconds}
-                    type="button"
-                    className={choiceClass(settings.recordSeconds === seconds)}
-                    aria-pressed={settings.recordSeconds === seconds}
-                    onClick={() => setSettings((current) => ({ ...current, recordSeconds: seconds as 30 | 60 }))}
-                  >
-                    {seconds} seconds
-                  </button>
-                ))}
-              </div>
-            </fieldset>
-            <fieldset className="mt-4">
-              <legend className="text-[11px] font-extrabold uppercase tracking-wide text-slate-400">When the limit hits</legend>
-              <div className="mt-2 grid grid-cols-2 gap-2">
-                <button type="button" className={choiceClass(settings.recordMode === 'max')} aria-pressed={settings.recordMode === 'max'} onClick={() => setSettings((current) => ({ ...current, recordMode: 'max' }))}>
-                  Stop
-                </button>
-                <button type="button" className={choiceClass(settings.recordMode === 'rolling')} aria-pressed={settings.recordMode === 'rolling'} onClick={() => setSettings((current) => ({ ...current, recordMode: 'rolling' }))}>
-                  Keep latest clip
-                </button>
-              </div>
-              <p className="mt-2 text-[11px] font-semibold leading-relaxed text-slate-500">
-                Rolling starts a fresh clip each interval and saves the newest one when you stop. A clip stopped in its first moments keeps the previous one instead.
-              </p>
-            </fieldset>
-            <button type="button" className="mt-4 w-full rounded-2xl bg-slate-100 px-3 py-2 text-sm font-extrabold text-slate-700" onClick={() => void clearCaptured()}>
-              Clear logs and steps
-            </button>
-          </div>
-        </div>
+        <SettingsPanel
+          settings={settings}
+          onChange={(next) => void saveSettings(next)}
+          onClose={() => setSettingsOpen(false)}
+          onClearCaptured={() => void clearCaptured()}
+        />
       )}
 
       <div className="pointer-events-none fixed bottom-3 left-3 right-3 z-30 flex flex-col gap-2" aria-live="polite">
@@ -1402,10 +1424,6 @@ function timeAgo(timestamp: number): string {
 
 function segmentClass(active: boolean): string {
   return `rounded-xl px-3 py-2 text-sm font-extrabold ${active ? 'bg-slate-900 text-white' : 'text-slate-500'}`
-}
-
-function choiceClass(active: boolean): string {
-  return `rounded-2xl border px-2 py-2 text-sm font-extrabold ${active ? 'border-violet-500 bg-violet-50 text-violet-800' : 'border-slate-200 text-slate-600'}`
 }
 
 const secondaryButton =
