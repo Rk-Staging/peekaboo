@@ -11,10 +11,22 @@ Peekaboo is local-first. A bug report is assembled in your browser and stored on
 - Click, input, and navigation steps
 - The report fields you type (title, steps, expected, actual, severity)
 - Saved reports and the current draft, in IndexedDB for this extension
-- Recording preferences, in `chrome.storage.local`
+- Recording preferences, report templates and banner rules, in `chrome.storage.local`
 - Environment details: zoom, locale, color scheme, and the **names only** of cookies (the ones JavaScript can see; HttpOnly cookies are not listed), `localStorage` keys and `sessionStorage` keys. Values are never read.
 
-Copy, PDF, and ZIP actions download files to your computer. They do not upload those files.
+## Settings sync
+
+If you are signed in to Chrome with sync on, Peekaboo copies three small settings items to `chrome.storage.sync`: your recording and buffer settings, your report templates, and your banner rules. Chrome carries them to your other Chrome profiles; Peekaboo has no server. Reports, screenshots, recordings, drafts, logs and any tracker token are **never** synced, and Peekaboo refuses to sync any value that looks like a token or password. Turn this off with **Sync settings across my Chrome profiles** in Settings. If sync is off or unavailable, everything keeps working locally.
+
+## Last-seconds buffer
+
+Off by default. When on, Peekaboo keeps up to 100 steps per tab (60 when off) in the page's memory; console and network stay capped at 200 entries each, 4,000 characters per console message, and the hidden buffer at about 512 KB (oldest dropped first). Nothing is written to disk until you save a report, and nothing new is collected: the same masked steps and redacted URLs, filtered by time.
+
+## Environment banner
+
+The ribbon is drawn by the content script inside a shadow element (`#peekaboo-env-banner`) on pages that match your rules. It does not block clicks and sends nothing anywhere.
+
+Copy, PDF, ZIP, and HTML actions download files to your computer. They do not upload those files.
 
 ## What is not collected
 

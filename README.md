@@ -12,6 +12,11 @@ It is a local-first alternative to paid bug-reporting extensions.
 - Console logs, `window` errors, and unhandled rejections from a main-world hook
 - `fetch` and `XMLHttpRequest` metadata: method, URL, status, duration, and a failed flag for 4xx/5xx and network errors
 - Browser, OS, viewport, zoom, locale, color scheme, and URL details, plus the **names** (never values) of cookies, localStorage and sessionStorage keys
+- Report templates: custom fields (text, select, number, URL, date; required or optional), your own Markdown layout with `{{placeholders}}`, a template per URL pattern, import and export as JSON. Templates only substitute text, they never run code.
+- Environment banners: a colored ribbon (for example red Production, amber Staging) on pages that match your URL patterns. The label goes into the report. The ribbon stays visible in screenshots on purpose.
+- Export HTML: one self-contained file with screenshots inlined, no external assets, opens offline in any browser.
+- Optional "last seconds" buffer (off by default): one click fills the steps and narrows the console and network lists to the last 15, 30 or 60 seconds. Steps and logs only, not video.
+- Settings sync: templates, banner rules and settings follow you across your Chrome profiles through Chrome sync (can be turned off). Reports, screenshots, recordings and tokens are never synced.
 - Annotation: pen, arrow, box, blur, solid redact, numbered markers, text and text boxes, crop, undo and redo
 - Keyboard quick capture (works with the side panel closed): **Alt+Shift+S** screenshot, **Alt+Shift+F** full page, **Alt+Shift+R** start or stop recording. A badge on the toolbar icon shows OK or ! when it finishes. Change keys at `chrome://extensions/shortcuts`. The capture is waiting on the tab's draft when you open Peekaboo.
 - Numbered steps from clicks, edits, and navigation. Passwords and card-like fields are masked
@@ -29,13 +34,13 @@ npm install
 npm run build
 ```
 
-`npm run build` typechecks, writes the unpacked extension to `dist/`, and creates `release/peekaboo-2.0.0.zip` for the Chrome Web Store. The zip has `manifest.json` at its root.
+`npm run build` typechecks, writes the unpacked extension to `dist/`, and creates `release/peekaboo-2.1.0.zip` for the Chrome Web Store. The zip has `manifest.json` at its root.
 
 ### Load unpacked
 
 1. Open `chrome://extensions`.
 2. Turn on **Developer mode**.
-3. Choose **Load unpacked** and select the `dist` folder (or the folder you get by unzipping `release/peekaboo-2.0.0.zip`).
+3. Choose **Load unpacked** and select the `dist` folder (or the folder you get by unzipping `release/peekaboo-2.1.0.zip`).
 4. Pin Peekaboo. Click the toolbar icon, or press **Alt+Shift+B** if Chrome accepted the shortcut (`chrome://extensions/shortcuts`).
 5. Refresh any tab that was already open. The capture hook installs at document start, so it only sees a page that loaded after the extension did. On a tab you cannot refresh, use **Start capturing** in the panel (logs from before that moment are already gone).
 

@@ -21,7 +21,7 @@ export function buildReportZip(
     'report.json': strToU8(
       JSON.stringify(
         {
-          peekaboo: '2.0.0',
+          peekaboo: '2.1.0',
           title: input.title,
           severity: input.severity,
           steps: input.steps,
