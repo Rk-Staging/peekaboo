@@ -4,6 +4,7 @@ import type { ConsoleEntry, EnvironmentInfo, NetworkEntry, ReportInput, Severity
 import {
   SEVERITIES,
   clip,
+  environmentDetails,
   errorCount,
   failedCount,
   networkOutcome,
@@ -1032,6 +1033,12 @@ export function App() {
                 <dd>
                   {snapshot.environment.screen.width}×{snapshot.environment.screen.height} · {formatRatio(snapshot.environment.devicePixelRatio)}
                 </dd>
+                {environmentDetails(snapshot.environment).map((row) => (
+                  <>
+                    <dt className="font-extrabold text-slate-400">{row.label}</dt>
+                    <dd className="break-all" data-testid={`env-${row.label.toLowerCase().replace(/\W+/g, '-')}`}>{row.value}</dd>
+                  </>
+                ))}
                 <dt className="font-extrabold text-slate-400">URL</dt>
                 <dd className="break-all">{snapshot.url}</dd>
               </dl>

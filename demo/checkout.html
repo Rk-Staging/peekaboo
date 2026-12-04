@@ -100,6 +100,12 @@
       </div>
     </main>
     <script>
+      // Fixture for the environment details: only these key NAMES may ever appear in a report.
+      try {
+        localStorage.setItem('demoFlag', 'super-secret-local')
+        sessionStorage.setItem('demoSession', 'super-secret-session')
+        document.cookie = 'demoCookie=super-secret-cookie; path=/'
+      } catch (e) {}
       console.error('Payment failed: the card was declined by the bank.')
       console.error('Checkout form could not read the card token.')
       console.warn('Payment retry is available.')

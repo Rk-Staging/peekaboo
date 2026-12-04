@@ -1,7 +1,7 @@
 import { PDFDocument, StandardFonts, rgb, type PDFFont, type PDFPage, type PDFImage } from 'pdf-lib'
 import devanagariUrl from '@fontsource/noto-sans-devanagari/files/noto-sans-devanagari-devanagari-400-normal.woff?url'
 import type { ReportInput } from '../shared/types'
-import { errorCount, failedCount, networkOutcome, severityLabel } from '../shared/format'
+import { environmentDetails, errorCount, failedCount, networkOutcome, severityLabel } from '../shared/format'
 
 const PAGE_WIDTH = 595.28
 const PAGE_HEIGHT = 841.89
@@ -163,6 +163,7 @@ export async function buildPdf(
       10,
     )
   }
+  for (const row of environmentDetails(environment)) drawLines(`${row.label}: ${row.value}`, 9)
   const failed = failedCount(input.network)
   const errors = errorCount(input.console)
   drawParts([

@@ -1,4 +1,4 @@
-import type { ConsoleEntry, Severity } from './types'
+import type { ConsoleEntry, EnvironmentInfo, Severity } from './types'
 
 export const SEVERITIES: Severity[] = ['low', 'medium', 'high', 'critical']
 
@@ -93,6 +93,24 @@ export function platformName(userAgent: string, platform: string): string {
   if (/Win/i.test(platform)) return 'Windows'
   if (/Linux/i.test(platform)) return 'Linux'
   return platform || 'Unknown OS'
+}
+
+/** Extra environment lines for the panel, Markdown, PDF and HTML. Key names only. */
+export function environmentDetails(env: EnvironmentInfo | null): { label: string; value: string }[] {
+  if (!env) return []
+  const rows: { label: string; value: string }[] = []
+  if (env.zoom != null) rows.push({ label: 'Zoom', value: `${Math.round(env.zoom * 100)}%` })
+  if (env.locale) rows.push({ label: 'Locale', value: env.locale })
+  if (env.colorScheme) rows.push({ label: 'Color scheme', value: env.colorScheme })
+  if (env.storageKeysUnavailable) {
+    rows.push({ label: 'Storage keys', value: 'Storage keys unavailable' })
+  } else if (env.cookieKeys || env.localStorageKeys || env.sessionStorageKeys) {
+    const list = (keys?: string[]) => (keys?.length ? keys.join(', ') : 'none')
+    rows.push({ label: 'Cookie names', value: `${list(env.cookieKeys)} (names only; HttpOnly cookies are not listed)` })
+    rows.push({ label: 'localStorage keys', value: `${list(env.localStorageKeys)} (names only)` })
+    rows.push({ label: 'sessionStorage keys', value: `${list(env.sessionStorageKeys)} (names only)` })
+  }
+  return rows
 }
 
 export function uniqueName(base: string, ext: string, existing: string[]): string {

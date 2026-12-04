@@ -1,4 +1,4 @@
-import { formatStamp, networkOutcome, numberedSteps, severityLabel } from './format'
+import { environmentDetails, formatStamp, networkOutcome, numberedSteps, severityLabel } from './format'
 import type { ReportInput } from './types'
 
 function section(title: string, body: string): string {
@@ -50,6 +50,7 @@ export function buildMarkdown(input: ReportInput): string {
     `- **When:** ${formatStamp(input.createdAt)}`,
     `- **Browser:** ${browserLine}`,
     `- **Viewport:** ${viewport}`,
+    ...environmentDetails(environment).map((row) => `- **${row.label}:** ${row.value}`),
     '',
     section('Steps to reproduce', steps || '_No steps recorded yet._'),
     '',

@@ -1,3 +1,4 @@
+import { capKeys, cookieNames } from '../lib/env-extra'
 import type { ConsoleEntry, EnvironmentInfo, HookState, NetworkEntry, PageMetrics, Snapshot, Step } from '../shared/types'
 import { browserName, platformName } from '../shared/format'
 
@@ -108,6 +109,23 @@ function boot(): void {
       timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || '',
       url: location.href,
       title: document.title,
+      zoom: Math.round((window.visualViewport?.scale ?? 1) * 100) / 100,
+      locale: (navigator.languages?.length ? navigator.languages : [navigator.language]).join(', '),
+      colorScheme: window.matchMedia ? (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light') : 'unknown',
+      ...storageKeys(),
+    }
+  }
+
+  // Names only. Never read a value (no getItem, no cookie values). A page that blocks storage throws.
+  function storageKeys(): Pick<EnvironmentInfo, 'cookieKeys' | 'localStorageKeys' | 'sessionStorageKeys' | 'storageKeysUnavailable'> {
+    try {
+      return {
+        cookieKeys: cookieNames(document.cookie),
+        localStorageKeys: capKeys(Object.keys(window.localStorage)),
+        sessionStorageKeys: capKeys(Object.keys(window.sessionStorage)),
+      }
+    } catch {
+      return { storageKeysUnavailable: true }
     }
   }
 

@@ -371,6 +371,54 @@ test.describe.serial('Peekaboo panel', () => {
     await expect.poll(() => count('media')).toBe(0)
   })
 
+  test('environment details show storage key names but never values', async () => {
+    await panel.reload()
+    await panel.getByTestId('browser-card').click()
+    const card = panel.locator('body')
+    await expect(card).toContainText('Zoom')
+    await expect(card).toContainText('100%')
+    await expect(card).toContainText('Locale')
+    await expect(card).toContainText(/Chrome|Edge/)
+    await expect(card).toContainText('Viewport')
+    await expect(card).toContainText('demoFlag')
+    await expect(card).toContainText('demoSession')
+    await expect(card).toContainText('demoCookie')
+    await expect(card).toContainText('HttpOnly cookies are not listed')
+    const preview = panel.getByTestId('markdown-preview')
+    await expect.poll(async () => preview.textContent()).toContain('demoFlag')
+    const secrets = ['super-secret-local', 'super-secret-session', 'super-secret-cookie']
+    const panelText = (await panel.locator('body').innerText()) + (await preview.textContent())
+    for (const secret of secrets) expect(panelText).not.toContain(secret)
+
+    const zipDownload = panel.waitForEvent('download')
+    await panel.getByRole('button', { name: 'Download ZIP' }).click()
+    const zipPath = path.join(profile, 'env.zip')
+    await (await zipDownload).saveAs(zipPath)
+    const packed = unzipSync(fs.readFileSync(zipPath))
+    const environment = JSON.parse(strFromU8(packed['environment.json'])) as Record<string, unknown>
+    expect(environment.localStorageKeys).toContain('demoFlag')
+    expect(environment.sessionStorageKeys).toContain('demoSession')
+    expect(environment.cookieKeys).toContain('demoCookie')
+    expect(environment.zoom).toBe(1)
+    for (const [name, bytes] of Object.entries(packed)) {
+      for (const secret of secrets) expect(Buffer.from(bytes).toString('utf8'), name).not.toContain(secret)
+    }
+    expect(strFromU8(packed['report.md'])).toContain('demoFlag')
+
+    const pdfDownload = panel.waitForEvent('download')
+    await panel.getByRole('button', { name: 'Export PDF' }).click()
+    const pdfPath = path.join(profile, 'env.pdf')
+    await (await pdfDownload).saveAs(pdfPath)
+    const doc = await PDFDocument.load(fs.readFileSync(pdfPath))
+    let content = ''
+    for (const [, object] of doc.context.enumerateIndirectObjects()) {
+      if (object instanceof PDFRawStream) content += Buffer.from(decodePDFRawStream(object).decode()).toString('latin1') + '\n'
+    }
+    const hex = (text: string) => Buffer.from(text, 'latin1').toString('hex').toUpperCase()
+    expect(content).toContain(hex('Cookie names'))
+    for (const secret of secrets) expect(content).not.toContain(hex(secret))
+  })
+
   test('keeps long console messages whole', async () => {
     const long = 'L'.repeat(1500)
     await demo.evaluate((message) => console.error(message), long)
