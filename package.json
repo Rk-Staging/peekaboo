@@ -1,6 +1,6 @@
 {
   "name": "peekaboo",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "private": true,
   "license": "MIT",
   "type": "module",
@@ -11,6 +11,8 @@
     "prebuild": "node scripts/make-icons.mjs",
     "build": "tsc --noEmit && vite build && node scripts/zip-dist.mjs",
     "demo": "node demo/server.mjs",
+    "site": "node scripts/build-site.mjs",
+    "store-shots": "node scripts/store-shots.mjs",
     "test": "npm run build && playwright test",
     "test:e2e": "playwright test"
   },
