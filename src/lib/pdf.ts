@@ -193,13 +193,18 @@ export async function buildPdf(
   drawLines('Network', 13, bold)
   if (!input.network.length) drawLines('No network requests captured.', 10)
   for (const entry of input.network.slice(0, 60)) {
-    const status = entry.status ? String(entry.status) : networkOutcome(entry)
-    drawLines(
-      `${entry.method} ${entry.url} -> ${status} (${entry.duration} ms)${entry.failed ? ' FAILED' : entry.reason === 'abort' ? ' (cancelled)' : ''}`,
-      9,
-      font,
-      entry.failed ? RED : entry.reason === 'abort' ? GREY : entry.status >= 200 && entry.status < 400 ? GREEN : INK,
-    )
+    // Only the status badge is colored; the rest of the line stays ink so it is readable.
+    const outcome = entry.status ? String(entry.status) : networkOutcome(entry)
+    const badge = `[${outcome}]`
+    const color = entry.failed ? RED : entry.reason === 'abort' || !entry.status ? GREY : entry.status < 400 ? GREEN : RED
+    const indent = widthOf(badge, bold, 9) + 6
+    const lines = wrapLine(`${entry.method} ${entry.url} (${entry.duration} ms)`, font, 9, PAGE_WIDTH - MARGIN * 2 - indent)
+    lines.forEach((line, index) => {
+      ensure(12)
+      if (index === 0) drawText(page, badge, bold, MARGIN, cursor - 9, 9, color)
+      drawText(page, line, font, MARGIN + indent, cursor - 9, 9, INK)
+      cursor -= 12
+    })
   }
   if (input.attachmentNames.some((name) => name.endsWith('.webm'))) {
     cursor -= 6

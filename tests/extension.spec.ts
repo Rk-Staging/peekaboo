@@ -256,6 +256,20 @@ test.describe.serial('Peekaboo panel', () => {
     await expect.poll(async () => panel.getByTestId('markdown-preview').textContent()).not.toContain(secret)
   })
 
+  test('an English PDF does not carry the Hindi font', async () => {
+    await panel.reload()
+    await panel.getByTestId('title').fill('Payment failed')
+    const download = panel.waitForEvent('download')
+    await panel.getByRole('button', { name: 'Export PDF' }).click()
+    const pdfPath = path.join(profile, 'english.pdf')
+    await (await download).saveAs(pdfPath)
+    const bytes = fs.readFileSync(pdfPath)
+    expect(bytes.length).toBeLessThan(550 * 1024)
+    const doc = await PDFDocument.load(bytes)
+    const objects = doc.context.enumerateIndirectObjects().map(([, object]) => String(object))
+    expect(objects.some((text) => /NotoSans/.test(text))).toBe(false)
+  })
+
   test('PDF embeds a Unicode font for Hindi text', async () => {
     await panel.reload()
     await panel.getByTestId('title').fill('भुगतान विफल हुआ')
@@ -337,8 +351,11 @@ test.describe.serial('Peekaboo panel', () => {
       expect(at, text).toBeGreaterThan(-1)
       return [...content.slice(0, at).matchAll(/([\d.]+ [\d.]+ [\d.]+) rg/g)].pop()![1]
     }
-    expect(colorOf('/api/checkout')).toBe('0.8 0.1 0.1')
-    expect(colorOf('ok-call=1')).toBe('0.1 0.55 0.2')
+    // only the badge is colored; the URL text stays ink
+    expect(colorOf('[500]')).toBe('0.8 0.1 0.1')
+    expect(colorOf('[200]')).toBe('0.1 0.55 0.2')
+    expect(colorOf('ok-call=1')).toBe('0.12 0.14 0.2')
+    expect(colorOf('/api/checkout')).toBe('0.12 0.14 0.2')
     // summary: the "N failed" part is drawn right after the "Network: N calls, " part
     const summary = content.indexOf(Buffer.from('Network: ', 'latin1').toString('hex').toUpperCase().slice(0, 18))
     expect(summary).toBeGreaterThan(-1)
