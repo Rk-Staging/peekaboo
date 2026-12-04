@@ -16,6 +16,8 @@ export type PeekabooMessage =
   | { type: 'peekaboo:restore-scroll' }
   // content script -> panel
   | { type: 'peekaboo:updated' }
+  // panel -> background: send queued tracker reports that are due
+  | { type: 'peekaboo:flush-outbox' }
   // background -> offscreen document
   | { type: 'peekaboo:offscreen-record-start'; streamId: string; tabId: number; maxMs: number; mode: 'max' | 'rolling' }
   | { type: 'peekaboo:offscreen-record-stop' }

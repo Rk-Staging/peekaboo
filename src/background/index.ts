@@ -1,3 +1,4 @@
+import { flush } from '../lib/integrations/outbox'
 import { pullFromSync } from '../lib/settings'
 import { ensureOffscreen, onRecordFinished, runQuickCommand } from './quick'
 
@@ -38,6 +39,12 @@ async function injectCapture(tabId: number): Promise<void> {
 // Settings follow the user across Chrome profiles (see lib/settings.ts). Sync wins over the local copy.
 void pullFromSync()
 chrome.runtime.onStartup.addListener(() => void pullFromSync())
+
+// Queued tracker sends go out when the browser starts or comes back online, even with the panel closed.
+// shortcut: no alarms permission, so a long-lived browser that never goes offline retries only on these events and the Retry button.
+const flushOutbox = () => void flush().catch(() => undefined)
+chrome.runtime.onStartup.addListener(flushOutbox)
+self.addEventListener('online', flushOutbox)
 chrome.storage.onChanged.addListener((_changes, area) => {
   if (area === 'sync') void pullFromSync()
 })
@@ -51,6 +58,12 @@ Object.assign(globalThis, { __peekaboo: { runQuickCommand, ensureOffscreen } })
 
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   const msg = message as { type?: string; tabId?: number }
+  if (msg.type === 'peekaboo:flush-outbox') {
+    flush()
+      .then((result) => sendResponse({ ok: true, sent: result.sent.length, failed: result.failed.length }))
+      .catch(() => sendResponse({ ok: false }))
+    return true
+  }
   if (msg.type === 'peekaboo:record-finished') {
     void onRecordFinished(message as Parameters<typeof onRecordFinished>[0])
     return undefined

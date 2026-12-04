@@ -14,6 +14,8 @@ export type OutboxRow = {
   attempt: number
   nextAttemptAt: number
   lastError?: string
+  includeImages?: boolean
+  includeVideo?: boolean
 }
 
 export type MediaRow = {
@@ -229,4 +231,23 @@ export async function addAttachmentToDraft(tabId: number, attachment: DraftAttac
   draft.attachments = [...draft.attachments, attachment]
   draft.updatedAt = Date.now()
   await saveDraft(draft)
+}
+
+export async function putOutbox(row: OutboxRow): Promise<void> {
+  const { transaction, objectStore } = await store('outbox', 'readwrite')
+  objectStore.put(row)
+  await transactionDone(transaction)
+}
+
+export async function listOutbox(): Promise<OutboxRow[]> {
+  const { transaction, objectStore } = await store('outbox', 'readonly')
+  const rows = await requestToPromise(objectStore.getAll() as IDBRequest<OutboxRow[]>)
+  await transactionDone(transaction)
+  return rows.sort((a, b) => a.createdAt - b.createdAt)
+}
+
+export async function deleteOutbox(id: string): Promise<void> {
+  const { transaction, objectStore } = await store('outbox', 'readwrite')
+  objectStore.delete(id)
+  await transactionDone(transaction)
 }
