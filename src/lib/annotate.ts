@@ -134,10 +134,11 @@ function drawText(
   height: number,
 ): void {
   const fontSize = Math.max(14, shape.size * width)
-  const x = shape.x * width
-  const y = shape.y * height
   ctx.save()
   ctx.font = `700 ${fontSize}px Nunito, sans-serif`
+  // Keep the whole text on the image: slide left when it would run past the right edge.
+  const x = Math.max(2, Math.min(shape.x * width, width - ctx.measureText(shape.text).width - 4))
+  const y = Math.min(shape.y * height, height - fontSize * 1.3)
   ctx.textBaseline = 'top'
   ctx.lineWidth = Math.max(3, fontSize / 7)
   ctx.strokeStyle = 'rgba(255,255,255,0.92)'
@@ -285,12 +286,15 @@ export function wrapText(measure: (text: string) => number, text: string, maxWid
 
 function drawTextbox(ctx: CanvasRenderingContext2D, shape: Extract<Shape, { type: 'textbox' }>, width: number, height: number): void {
   const fontSize = Math.max(12, shape.size * width)
-  const x = shape.x * width
-  const y = shape.y * height
-  const w = shape.w * width
-  const h = shape.h * height
+  const w = Math.min(shape.w * width, width - 2)
+  const x = Math.max(1, Math.min(shape.x * width, width - w - 1))
   const pad = fontSize * 0.4
   ctx.save()
+  ctx.font = `700 ${fontSize}px Nunito, sans-serif`
+  const lines = wrapText((value) => ctx.measureText(value).width, shape.text, Math.max(1, w - pad * 2))
+  // The box grows to fit every wrapped line, and slides up when it would run off the bottom.
+  const h = Math.max(shape.h * height, pad * 2 + fontSize * 1.25 * lines.length)
+  const y = Math.max(1, Math.min(shape.y * height, height - h - 1))
   ctx.fillStyle = 'rgba(255,255,255,0.92)'
   ctx.strokeStyle = shape.color
   ctx.lineWidth = Math.max(2, fontSize / 9)
@@ -301,10 +305,6 @@ function drawTextbox(ctx: CanvasRenderingContext2D, shape: Extract<Shape, { type
   ctx.font = `700 ${fontSize}px Nunito, sans-serif`
   ctx.textBaseline = 'top'
   ctx.fillStyle = shape.color
-  ctx.beginPath()
-  ctx.rect(x, y, w, h)
-  ctx.clip()
-  const lines = wrapText((value) => ctx.measureText(value).width, shape.text, Math.max(1, w - pad * 2))
   lines.forEach((line, index) => ctx.fillText(line, x + pad, y + pad + index * fontSize * 1.25))
   ctx.restore()
 }

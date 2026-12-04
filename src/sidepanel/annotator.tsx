@@ -27,7 +27,24 @@ export function Annotator({ url, shapes, tool, onChange, onCrop }: Props) {
   const [boxEditing, setBoxEditing] = useState<Box | null>(null)
   const [crop, setCrop] = useState<Box | null>(null)
   const textGuard = useRef(false)
+  const inputRef = useRef<HTMLInputElement>(null)
+  const areaRef = useRef<HTMLTextAreaElement>(null)
   shapesRef.current = shapes
+
+  // The autofocus attribute does nothing for an element added after page load, so focus by hand.
+  useEffect(() => {
+    if (!editing) return
+    inputRef.current?.focus()
+    const frame = requestAnimationFrame(() => inputRef.current?.focus())
+    return () => cancelAnimationFrame(frame)
+  }, [editing])
+  useEffect(() => {
+    if (!boxEditing) return
+    areaRef.current?.focus()
+    // The pointer's own mouseup/click can land after the effect; focus once more on the next frame.
+    const frame = requestAnimationFrame(() => areaRef.current?.focus())
+    return () => cancelAnimationFrame(frame)
+  }, [boxEditing])
 
   function paint() {
     const canvas = canvasRef.current
@@ -221,10 +238,12 @@ export function Annotator({ url, shapes, tool, onChange, onCrop }: Props) {
     originRef.current = null
     if (!draft) return
     if (tool === 'textbox' && draft.type === 'rect') {
-      if (draft.w > 0.04 && draft.h > 0.03) {
-        textGuard.current = false
-        setBoxEditing({ x: draft.x, y: draft.y, w: draft.w, h: draft.h })
-      }
+      // A drag sizes the box; a plain click opens a default-size one. Either way it is ready to type in.
+      const dragged = draft.w > 0.04 && draft.h > 0.03
+      const w = dragged ? draft.w : 0.36
+      const h = dragged ? draft.h : 0.1
+      textGuard.current = false
+      setBoxEditing({ x: Math.min(draft.x, 1 - w), y: Math.min(draft.y, 1 - h), w, h })
       paint()
       return
     }
@@ -274,7 +293,7 @@ export function Annotator({ url, shapes, tool, onChange, onCrop }: Props) {
       />
       {editing && (
         <input
-          autoFocus
+          ref={inputRef}
           aria-label="Annotation text"
           className="absolute z-10 w-36 rounded-lg border border-violet-400 bg-white px-2 py-1 text-sm font-semibold shadow"
           style={{ left: `${editing.x * 100}%`, top: `${editing.y * 100}%`, maxWidth: '70%' }}
@@ -290,12 +309,29 @@ export function Annotator({ url, shapes, tool, onChange, onCrop }: Props) {
       )}
       {boxEditing && (
         <textarea
-          autoFocus
+          ref={areaRef}
           aria-label="Text box content"
-          className="absolute z-10 resize-none rounded-lg border-2 border-violet-500 bg-white p-1 text-sm font-semibold shadow"
-          style={{ left: `${boxEditing.x * 100}%`, top: `${boxEditing.y * 100}%`, width: `${boxEditing.w * 100}%`, height: `${boxEditing.h * 100}%` }}
+          placeholder="Type, Enter to add"
+          className="absolute z-10 resize-none overflow-hidden rounded-lg border-2 border-violet-500 bg-white p-1 font-semibold leading-tight shadow"
+          style={{
+            left: `${boxEditing.x * 100}%`,
+            top: `${boxEditing.y * 100}%`,
+            width: `${boxEditing.w * 100}%`,
+            minHeight: `${boxEditing.h * 100}%`,
+            fontSize: `${Math.max(12, 0.028 * (canvasRef.current?.clientWidth ?? 300))}px`,
+          }}
+          onInput={(event) => {
+            // Grow with the text so nothing is hidden while typing.
+            const area = event.currentTarget
+            area.style.height = 'auto'
+            area.style.height = `${area.scrollHeight}px`
+          }}
           onKeyDown={(event) => {
-            if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) commitBox(event.currentTarget.value)
+            // Enter adds the box; Shift+Enter starts a new line.
+            if (event.key === 'Enter' && !event.shiftKey) {
+              event.preventDefault()
+              commitBox(event.currentTarget.value)
+            }
             if (event.key === 'Escape') {
               textGuard.current = true
               setBoxEditing(null)
