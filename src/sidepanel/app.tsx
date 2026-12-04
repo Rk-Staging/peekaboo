@@ -74,6 +74,8 @@ import {
 } from './icons'
 import { Mascot } from './mascot'
 import { SettingsPanel } from './settings-panel'
+import { SendPanel } from './send-panel'
+import { inputFromReport } from '../lib/report-input'
 
 // original keeps the uncropped image (and its marks) in memory so Reset crop works until the panel closes.
 type PanelAttachment = DraftAttachment & { blob: Blob; url: string; original?: { blob: Blob; shapes: Shape[] } }
@@ -930,6 +932,11 @@ export function App() {
             const input = inputFromReport(opened.report, templateStore)
             void exportPdf(input, opened.files)
           }}
+          sendSlot={opened ? <SendPanel key={opened.report.id} reportId={opened.report.id} onToast={toast} /> : null}
+          onHtml={() => {
+            if (!opened) return
+            void exportHtml(inputFromReport(opened.report, templateStore), opened.files)
+          }}
           onZip={() => {
             if (!opened) return
             const input = inputFromReport(opened.report, templateStore)
@@ -1420,7 +1427,9 @@ function HistoryView(props: {
   onBack: () => void
   onPdf: () => void
   onZip: () => void
+  onHtml: () => void
   onCopy: () => void
+  sendSlot?: ComponentChildren
 }) {
   if (props.opened) {
     const { report, files } = props.opened
@@ -1455,9 +1464,15 @@ function HistoryView(props: {
           <button type="button" className={secondaryButton} onClick={props.onCopy}>Copy Markdown</button>
           <button type="button" className={secondaryButton} disabled={props.busy !== null} onClick={props.onPdf}>Export PDF</button>
         </div>
-        <button type="button" className="w-full rounded-2xl border border-slate-200 bg-white px-4 py-3 text-sm font-extrabold" disabled={props.busy !== null} onClick={props.onZip}>
-          Download ZIP
-        </button>
+        <div className="grid grid-cols-2 gap-2">
+          <button type="button" className="w-full rounded-2xl border border-slate-200 bg-white px-4 py-3 text-sm font-extrabold" disabled={props.busy !== null} onClick={props.onZip}>
+            Download ZIP
+          </button>
+          <button type="button" className="w-full rounded-2xl border border-slate-200 bg-white px-4 py-3 text-sm font-extrabold" disabled={props.busy !== null} onClick={props.onHtml}>
+            Export HTML
+          </button>
+        </div>
+        {props.sendSlot}
       </div>
     )
   }
@@ -1617,26 +1632,6 @@ function shortUrl(value: string): string {
     return `${url.pathname}${url.search}` || url.host
   } catch {
     return value
-  }
-}
-
-function inputFromReport(report: ReportRow, store: TemplateStore): ReportInput {
-  // A report made with a template that was deleted since falls back to the default layout.
-  const template = report.templateId ? store.items.find((item) => item.id === report.templateId) : undefined
-  return {
-    template,
-    customFields: template ? report.customFields : undefined,
-    title: report.title,
-    severity: report.severity,
-    steps: report.steps,
-    expected: report.expected,
-    actual: report.actual,
-    url: report.url,
-    environment: report.environment,
-    console: report.console,
-    network: report.network,
-    createdAt: report.createdAt,
-    attachmentNames: report.attachments.map((item) => item.name),
   }
 }
 

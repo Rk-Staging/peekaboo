@@ -3,6 +3,7 @@ import { SYNC_ERROR_KEY, isSyncOn, setSyncOn, type Settings } from '../lib/setti
 import type { TemplateStore } from '../lib/templates'
 import type { BannerRule, ReportInput } from '../shared/types'
 import { BannersPanel } from './banners-panel'
+import { IntegrationsPanel } from './integrations-panel'
 import { TemplatesPanel } from './templates-panel'
 
 const SHORTCUTS_URL = 'chrome://extensions/shortcuts'
@@ -116,6 +117,7 @@ export function SettingsPanel({ settings, onChange, onClose, onClearCaptured, te
             Stays in memory on each tab. Steps and logs only, no video. No page content values. Turn off anytime.
           </p>
         </fieldset>
+        <IntegrationsPanel />
         <TemplatesPanel store={templates} onChange={onTemplates} preview={preview} />
         <BannersPanel rules={banners} onChange={onBanners} tabUrl={tabUrl} />
         <section className="mt-4" data-testid="shortcuts">
