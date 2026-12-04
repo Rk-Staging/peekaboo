@@ -1,11 +1,16 @@
 import { PDFDocument, StandardFonts, rgb, type PDFFont, type PDFPage, type PDFImage } from 'pdf-lib'
 import devanagariUrl from '@fontsource/noto-sans-devanagari/files/noto-sans-devanagari-devanagari-400-normal.woff?url'
 import type { ReportInput } from '../shared/types'
-import { networkOutcome, severityLabel } from '../shared/format'
+import { errorCount, failedCount, networkOutcome, severityLabel } from '../shared/format'
 
 const PAGE_WIDTH = 595.28
 const PAGE_HEIGHT = 841.89
 const MARGIN = 48
+const INK = rgb(0.12, 0.14, 0.2)
+const RED = rgb(0.8, 0.1, 0.1)
+const GREEN = rgb(0.1, 0.55, 0.2)
+const AMBER = rgb(0.85, 0.45, 0)
+const GREY = rgb(0.5, 0.5, 0.55)
 
 function pdfSafe(value: string): string {
   return value
@@ -116,7 +121,7 @@ export async function buildPdf(
     if (cursor - height < MARGIN) newPage()
   }
 
-  const drawLines = (text: string, size: number, face: Face = font, color = rgb(0.12, 0.14, 0.2), gap = 3) => {
+  const drawLines = (text: string, size: number, face: Face = font, color = INK, gap = 3) => {
     const lines = wrapLine(text, face, size, PAGE_WIDTH - MARGIN * 2)
     for (const line of lines) {
       ensure(size + gap)
@@ -125,6 +130,16 @@ export async function buildPdf(
       }
       cursor -= size + gap
     }
+  }
+
+  const drawParts = (parts: { text: string; color: ReturnType<typeof rgb> }[]) => {
+    ensure(13)
+    let x = MARGIN
+    for (const part of parts) {
+      drawText(page, part.text, bold, x, cursor - 10, 10, part.color)
+      x += widthOf(part.text, bold, 10)
+    }
+    cursor -= 13
   }
 
   page.drawRectangle({
@@ -148,6 +163,16 @@ export async function buildPdf(
       10,
     )
   }
+  const failed = failedCount(input.network)
+  const errors = errorCount(input.console)
+  drawParts([
+    { text: `Network: ${input.network.length} calls, `, color: INK },
+    { text: `${failed} failed`, color: failed ? RED : INK },
+  ])
+  drawParts([
+    { text: 'Console: ', color: INK },
+    { text: errors ? `${errors} error${errors === 1 ? '' : 's'}` : 'no errors', color: errors ? RED : INK },
+  ])
   cursor -= 8
   drawLines('Steps to reproduce', 13, bold)
   drawLines(input.steps.trim() || 'No steps recorded.', 10)
@@ -161,7 +186,8 @@ export async function buildPdf(
   drawLines('Console', 13, bold)
   if (!input.console.length) drawLines('No console messages captured.', 10)
   for (const entry of input.console.slice(0, 60)) {
-    drawLines(`[${entry.level}] ${entry.message}`, 9)
+    const color = entry.level === 'error' || entry.level === 'rejection' ? RED : entry.level === 'warn' ? AMBER : INK
+    drawLines(`[${entry.level}] ${entry.message}`, 9, font, color)
   }
   cursor -= 6
   drawLines('Network', 13, bold)
@@ -171,6 +197,8 @@ export async function buildPdf(
     drawLines(
       `${entry.method} ${entry.url} -> ${status} (${entry.duration} ms)${entry.failed ? ' FAILED' : entry.reason === 'abort' ? ' (cancelled)' : ''}`,
       9,
+      font,
+      entry.failed ? RED : entry.reason === 'abort' ? GREY : entry.status >= 200 && entry.status < 400 ? GREEN : INK,
     )
   }
   if (input.attachmentNames.some((name) => name.endsWith('.webm'))) {

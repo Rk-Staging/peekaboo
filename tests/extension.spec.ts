@@ -1,6 +1,6 @@
 import { test, expect, chromium, type BrowserContext, type Page, type Worker } from '@playwright/test'
 import { strFromU8, unzipSync } from 'fflate'
-import { PDFDocument } from 'pdf-lib'
+import { PDFDocument, PDFRawStream, decodePDFRawStream } from 'pdf-lib'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -311,6 +311,38 @@ test.describe.serial('Peekaboo panel', () => {
     await (await download).saveAs(pdfPath)
     const doc = await PDFDocument.load(fs.readFileSync(pdfPath))
     expect(doc.getPageCount()).toBeGreaterThan(0)
+  })
+
+  test('PDF colors a failed call red and a successful call green', async () => {
+    await demo.evaluate(() => {
+      void fetch('/api/checkout', { method: 'POST' })
+      void fetch('/?ok-call=1')
+    })
+    await panel.reload()
+    await expect.poll(async () => panel.getByTestId('markdown-preview').textContent()).toContain('ok-call=1')
+    await expect.poll(async () => panel.getByTestId('markdown-preview').textContent()).toContain('/api/checkout')
+    const download = panel.waitForEvent('download')
+    await panel.getByRole('button', { name: 'Export PDF' }).click()
+    const pdfPath = path.join(profile, 'colors.pdf')
+    await (await download).saveAs(pdfPath)
+    const doc = await PDFDocument.load(fs.readFileSync(pdfPath))
+    let content = ''
+    for (const [, object] of doc.context.enumerateIndirectObjects()) {
+      if (object instanceof PDFRawStream) content += Buffer.from(decodePDFRawStream(object).decode()).toString('latin1') + '\n'
+    }
+    // pdf-lib writes standard-font text as hex, after the `rg` color operator of the same text block
+    const colorOf = (text: string) => {
+      const hex = Buffer.from(text, 'latin1').toString('hex').toUpperCase()
+      const at = content.indexOf(hex)
+      expect(at, text).toBeGreaterThan(-1)
+      return [...content.slice(0, at).matchAll(/([\d.]+ [\d.]+ [\d.]+) rg/g)].pop()![1]
+    }
+    expect(colorOf('/api/checkout')).toBe('0.8 0.1 0.1')
+    expect(colorOf('ok-call=1')).toBe('0.1 0.55 0.2')
+    // summary: the "N failed" part is drawn right after the "Network: N calls, " part
+    const summary = content.indexOf(Buffer.from('Network: ', 'latin1').toString('hex').toUpperCase().slice(0, 18))
+    expect(summary).toBeGreaterThan(-1)
+    expect(content.slice(summary).match(/([\d.]+ [\d.]+ [\d.]+) rg/)![1]).toBe('0.8 0.1 0.1')
   })
 
   test('XHR status is recorded correctly for jQuery-style and onload pages', async () => {
