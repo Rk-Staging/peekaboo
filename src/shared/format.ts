@@ -166,3 +166,27 @@ export function clip(value: string, max: number): string {
   if (trimmed.length <= max) return trimmed
   return `${trimmed.slice(0, max - 1)}…`
 }
+
+/** A short step text for a same-page navigation: a readable page name from the route, plus the route itself. The full URL stays in the report's URL field. */
+export function navLabel(url: string): string {
+  let route = ''
+  try {
+    const parsed = new URL(url)
+    route = parsed.hash.startsWith('#/') ? parsed.hash.slice(1) : parsed.pathname
+  } catch {
+    route = url
+  }
+  const path = route.split(/[?#]/)[0]
+  const word = path.split('/').find((part) => /[a-z]/i.test(part)) ?? ''
+  const name = word
+    .replace(/[-_]+/g, ' ')
+    .trim()
+    .split(' ')
+    .filter(Boolean)
+    .slice(0, 3)
+    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+    .join(' ')
+  const shown = path.length > 32 ? `${path.slice(0, 31)}…` : path
+  const prefix = route.startsWith('/') && !url.includes('#/') ? '' : '#'
+  return name ? `Navigated to "${name}" (${prefix}${shown.replace(/^#/, '')})` : `Navigated to the start page`
+}

@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test'
 import { isAnalyticsHost, redactUrl } from '../src/lib/redact'
-import { defaultProblem } from '../src/shared/format'
+import { defaultProblem, navLabel } from '../src/shared/format'
 import type { ConsoleEntry } from '../src/shared/types'
 
 const page = 'https://erp.example.com/#/orders'
@@ -23,6 +23,14 @@ test('own URLs keep their query; token-like values and credentials are still rem
 })
 
 const log = (level: ConsoleEntry['level'], message: string, extra: Partial<ConsoleEntry> = {}): ConsoleEntry => ({ level, message, at: 1, ...extra })
+
+test('navigation steps show a page name and a short route, never the full URL', () => {
+  expect(navLabel('https://erp.example.com/#/zero-touch-invoice-details-9999999999?x=1')).toBe(
+    'Navigated to "Zero Touch Invoice" (#/zero-touch-invoice-details-999…)',
+  )
+  expect(navLabel('https://erp.example.com/orders/12')).toBe('Navigated to "Orders" (/orders/12)')
+  expect(navLabel('https://erp.example.com/')).toBe('Navigated to the start page')
+})
 
 test('default title: failed call first, then own-origin uncaught error, then rejection, never a warning', () => {
   const warn = log('warn', 'CKEditor: license key missing')

@@ -1,7 +1,7 @@
 import { BANNER_KEY, matchBanner, parseBanners } from '../lib/banner'
 import { capKeys, cookieNames } from '../lib/env-extra'
 import type { BannerRule, ConsoleEntry, EnvironmentInfo, HookState, NetworkEntry, PageMetrics, Snapshot, Step } from '../shared/types'
-import { browserName, platformName } from '../shared/format'
+import { browserName, navLabel, platformName } from '../shared/format'
 
 const INSTALLED = '__peekabooContentInstalled__'
 
@@ -30,7 +30,14 @@ function boot(): void {
     if (!cleaned) return
     const last = steps[steps.length - 1]
     // Frameworks often fire change twice for one edit: an identical "Entered" step right after itself is dropped.
-    if (last && last.text === cleaned && (Date.now() - last.at < 2000 || cleaned.startsWith('Entered '))) return
+    if (last && last.text === cleaned && Date.now() - last.at < 2000) return
+    // One form fill: the same field entered again (even with other fields between) keeps only its latest step.
+    // A click or navigation ends the run, so a later fill stays as its own step.
+    if (cleaned.startsWith('Entered ')) {
+      let start = steps.length
+      while (start > 0 && steps[start - 1].text.startsWith('Entered ')) start -= 1
+      steps = steps.filter((step, index) => index < start || step.text !== cleaned.slice(0, 180))
+    }
     steps.push({ id: `${Date.now()}-${steps.length}`, text: cleaned.slice(0, 180), at: Date.now() })
     const max = bufferOn ? 100 : 60
     if (steps.length > max) {
@@ -72,7 +79,10 @@ function boot(): void {
       const key = `${row.at}:${row.url}`
       if (seenNav.has(key)) continue
       seenNav.add(key)
-      addStep(`Navigated to ${row.url}`)
+      // A redirect while the page loads, or right after "Opened", is the same page, not a new step.
+      const last = steps[steps.length - 1]
+      if (row.at - performance.timeOrigin < 3000 || (last?.text.startsWith('Opened ') && row.at - last.at < 3000)) continue
+      addStep(navLabel(row.url))
     }
   }
 
