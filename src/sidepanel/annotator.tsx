@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'preact/hooks'
+import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks'
 import type { Shape } from '../shared/types'
 import { MARKER_COLOR, PEN_COLOR, REDACT_COLOR, loadImage, normalizeBox, paintShapes, type CropRect } from '../lib/annotate'
 
@@ -116,7 +116,9 @@ export function Annotator({ url, shapes, tool, onChange, onCrop }: Props) {
     paint()
   }, [tool, url])
 
-  useEffect(() => {
+  // Layout effect: the key listener is in place before the check button is painted, so an
+  // Enter pressed right after the crop appears is never lost (seen on slow CI).
+  useLayoutEffect(() => {
     if (!crop) return
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== 'Enter' && event.key !== 'Escape') return
