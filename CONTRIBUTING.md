@@ -23,9 +23,17 @@ Open `http://127.0.0.1:8731/checkout`, then refresh the tab so the capture hook 
 npm test
 ```
 
-That typechecks, builds the extension, writes `release/peekaboo-1.0.0.zip`, and runs the Playwright suite against the demo page. Install the test browser once with `npx playwright install chromium`. Branded Chrome ignores the command-line extension flag the tests use; day-to-day development still loads `dist/` from `chrome://extensions`.
+That typechecks, builds the extension, writes `release/peekaboo-<version>.zip`, and runs the Playwright suite against the demo page. Install the test browser once with `npx playwright install chromium`. Branded Chrome ignores the command-line extension flag the tests use; day-to-day development still loads `dist/` from `chrome://extensions`.
 
 `npm run build` on its own is the Chrome Web Store artifact: the zip contains the contents of `dist/` with `manifest.json` at the root.
+
+### CI and headed tests
+
+The Playwright suite loads the unpacked extension, which needs headed Chromium. On a desktop run `npx playwright test`. On Linux CI (`.github/workflows/ci.yml`) it runs as `xvfb-run -a npx playwright test` after `npx playwright install chromium --with-deps`. A `v*` tag attaches the built zip to a GitHub Release. Tracker tests mock every host with `context.route`; never point a test at a live API or commit a token.
+
+### Site and store images
+
+`npm run site` builds `site-dist/` (landing page + privacy page generated from `PRIVACY.md`). `.github/workflows/pages.yml` deploys it on pushes to main once Pages is enabled with "GitHub Actions" as the source. `npm run build && npm run store-shots` regenerates `docs/store/*.png`.
 
 ## Conventions
 
