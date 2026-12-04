@@ -901,6 +901,24 @@ test.describe.serial('Peekaboo panel', () => {
   test('PDF embeds a Unicode font for Hindi text', async () => {
     await panel.reload()
     await panel.getByTestId('title').fill('भुगतान विफल हुआ')
+    // Export only after the title reached app state (its draft is saved), or a fast click on
+    // slow CI exports the old title with no Hindi in it.
+    const tabId = Number(new URL(panel.url()).searchParams.get('tabId'))
+    await expect
+      .poll(() =>
+        panel.evaluate(
+          (id) =>
+            new Promise<string | undefined>((resolve) => {
+              const open = indexedDB.open('peekaboo')
+              open.onsuccess = () => {
+                const req = open.result.transaction('drafts').objectStore('drafts').get(id)
+                req.onsuccess = () => resolve(req.result?.title)
+              }
+            }),
+          tabId,
+        ),
+      )
+      .toBe('भुगतान विफल हुआ')
     const download = panel.waitForEvent('download')
     await panel.getByRole('button', { name: 'Export PDF' }).click()
     const pdfPath = path.join(profile, 'hindi.pdf')
