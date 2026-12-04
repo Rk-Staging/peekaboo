@@ -9,6 +9,7 @@ export type PeekabooMessage =
   | { type: 'peekaboo:draft-updated'; tabId: number }
   // background/panel -> content script
   | { type: 'peekaboo:get-snapshot' }
+  | { type: 'peekaboo:get-window'; ms: number }
   | { type: 'peekaboo:clear' }
   | { type: 'peekaboo:metrics' }
   | { type: 'peekaboo:scroll'; y: number; hideFixed?: boolean }

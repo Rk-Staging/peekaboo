@@ -90,7 +90,14 @@ function installPeekabooHook(): void {
       node.style.display = 'none'
       document.documentElement.appendChild(node)
     }
-    node.textContent = JSON.stringify(state)
+    let text = JSON.stringify(state)
+    // Hard ceiling on the hidden buffer (about 512 KB): drop the oldest entries first.
+    while (text.length > 512 * 1024 && (state.console.length > 1 || state.network.length > 1)) {
+      if (state.console.length >= state.network.length) state.console.splice(0, Math.max(1, state.console.length >> 3))
+      else state.network.splice(0, Math.max(1, state.network.length >> 3))
+      text = JSON.stringify(state)
+    }
+    node.textContent = text
   }
 
   function pushConsole(level: Level, message: string): void {
