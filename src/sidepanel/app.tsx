@@ -690,6 +690,14 @@ export function App() {
   function showAll() {
     setWindowSince(null)
     setStepsDirty(false)
+    // The draft save skips a draft with nothing to keep, so clear the flag in the stored draft
+    // too, or a reload brings back the windowed steps.
+    if (tab?.id) {
+      const tabId = tab.id
+      getDraft(tabId)
+        .then((draft) => (draft?.stepsDirty ? saveDraft({ ...draft, stepsDirty: false, updatedAt: Date.now() }) : undefined))
+        .catch(() => undefined)
+    }
     toast('Showing everything captured')
   }
 
