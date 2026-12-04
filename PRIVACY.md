@@ -12,13 +12,14 @@ Peekaboo is local-first. A bug report is assembled in your browser and stored on
 - The report fields you type (title, steps, expected, actual, severity)
 - Saved reports and the current draft, in IndexedDB for this extension
 - Recording preferences, in `chrome.storage.local`
+- Environment details: zoom, locale, color scheme, and the **names only** of cookies (the ones JavaScript can see; HttpOnly cookies are not listed), `localStorage` keys and `sessionStorage` keys. Values are never read.
 
 Copy, PDF, and ZIP actions download files to your computer. They do not upload those files.
 
 ## What is not collected
 
 - No request or response bodies
-- No cookies, storage contents, or page passwords
+- No cookie, localStorage or sessionStorage values (key names only), and no page passwords
 - No analytics, crash reports, or remote fonts
 - No calls to a Peekaboo server, because there isn't one
 
@@ -38,7 +39,8 @@ On http and https pages, Peekaboo adds a hidden element (`#peekaboo-buffer`) tha
 | Optional access to all sites (`<all_urls>`) | Not granted at install. Only if you press Screenshot or Full page on a tab where you did not click the Peekaboo icon, Chrome asks once. If you say no, nothing changes, and clicking the icon on that tab works as before. You can remove it in `chrome://extensions`. Nothing is sent anywhere. |
 | `scripting` | Start capture on a tab that was already open when the extension was installed. |
 | `tabCapture` | Record that tab to a short WebM file. If you did not click the Peekaboo icon on that tab, Chrome's own tab picker is used instead. No new permission is needed. |
-| `storage` | Remember recording length and whether to keep only the latest clip. |
+| `offscreen` | Lets the recording shortcut (Alt+Shift+R) record the current tab while the side panel is closed. The recorder page is closed again when the recording ends. It does not read page content and sends nothing anywhere. |
+| `storage` | Remember recording length and whether to keep only the latest clip, and, for a few seconds, a note when a keyboard shortcut could not finish (session storage). |
 | `unlimitedStorage` | Screenshots and short recordings can exceed the default extension quota. They still never leave the device. |
 
 Removing the extension deletes its IndexedDB database and extension storage.
