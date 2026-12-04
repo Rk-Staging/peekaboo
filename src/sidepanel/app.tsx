@@ -22,6 +22,7 @@ import { cropImage, flattenImage, remapShapesForCrop, toJpegBytes, type CropRect
 import { commit, emptyHistory, redo as redoHistory, undo as undoHistory, type History } from '../lib/history'
 import {
   deleteMedia,
+  originalMediaId,
   deleteAllReports,
   deleteDraft,
   deleteReport,
@@ -79,7 +80,7 @@ import { SendPanel } from './send-panel'
 import { inputFromReport } from '../lib/report-input'
 
 // original keeps the uncropped image (and its marks) in memory so Reset crop works until the panel closes.
-type PanelAttachment = DraftAttachment & { blob: Blob; url: string; original?: { blob: Blob; shapes: Shape[] } }
+type PanelAttachment = Omit<DraftAttachment, 'original'> & { blob: Blob; url: string; original?: { blob: Blob; shapes: Shape[] } }
 
 type Toast = { id: string; text: string }
 
@@ -206,6 +207,8 @@ export function App() {
     let cancelled = false
     setHydrated(false)
     setOpened(null)
+    // The last tab's page data must not refill this tab's form (a PDF or new-tab page has no snapshot of its own).
+    setSnapshot(null)
     getDraft(tab.id)
       .then(async (draft) => {
         if (cancelled) return
@@ -241,7 +244,10 @@ export function App() {
         for (const ref of draft.attachments) {
           const media = await getMedia(ref.id)
           if (!media) continue
-          restored.push({ ...ref, shapes: ref.shapes ?? [], blob: media.blob, url: URL.createObjectURL(media.blob) })
+          // A cropped image keeps its uncropped copy so Reset crop still works after the panel was closed.
+          const before = ref.original ? await getMedia(originalMediaId(ref.id)) : null
+          const original = ref.original && before ? { blob: before.blob, shapes: ref.original.shapes ?? [] } : undefined
+          restored.push({ ...ref, shapes: ref.shapes ?? [], original, blob: media.blob, url: URL.createObjectURL(media.blob) })
         }
         if (cancelled) {
           restored.forEach((item) => URL.revokeObjectURL(item.url))
@@ -274,7 +280,7 @@ export function App() {
       for (const ref of draft.attachments) {
         if (known.has(ref.id)) continue
         const media = await getMedia(ref.id)
-        if (media) added.push({ ...ref, shapes: ref.shapes ?? [], blob: media.blob, url: URL.createObjectURL(media.blob) })
+        if (media) added.push({ ...ref, original: undefined, shapes: ref.shapes ?? [], blob: media.blob, url: URL.createObjectURL(media.blob) })
       }
       if (!added.length) return
       setAttachments((current) => [...current, ...added])
@@ -305,7 +311,7 @@ export function App() {
       !attachments.length && !titleDirty && !stepsDirty && !actualDirty && !expected.trim() && severity === 'medium' && !templateId && !Object.keys(customFields).length
     if (nothingToKeep) return
     const handle = window.setTimeout(() => {
-      const draftAttachments: DraftAttachment[] = attachments.map(({ blob: _blob, url: _url, original: _original, ...meta }) => meta)
+      const draftAttachments: DraftAttachment[] = attachments.map(({ blob: _blob, url: _url, original, ...meta }) => (original ? { ...meta, original: { shapes: original.shapes } } : meta))
       saveDraft({
         tabId: tab.id!,
         title,
@@ -425,6 +431,7 @@ export function App() {
       URL.revokeObjectURL(item.url)
       histories.current[item.id] = emptyHistory
       const original = item.original ?? { blob: item.blob, shapes: item.shapes }
+      if (!item.original) await putMedia({ id: originalMediaId(item.id), name: item.name, mime: item.blob.type || 'image/png', blob: item.blob })
       setAttachments((current) =>
         current.map((entry) =>
           entry.id === item.id
@@ -449,6 +456,7 @@ export function App() {
     setAttachments((current) =>
       current.map((entry) => (entry.id === item.id ? { ...entry, blob, url, shapes, original: undefined } : entry)),
     )
+    await deleteMedia(originalMediaId(item.id)).catch(() => undefined)
   }
 
   function toast(text: string) {
@@ -706,6 +714,10 @@ export function App() {
 
   async function onSave() {
     if (busy) return
+    if (!snapshot && !attachments.length && !title.trim() && !steps.trim() && !expected.trim() && !actual.trim()) {
+      toast('Nothing to save on this tab. Switch to the page tab where you started the report.')
+      return
+    }
     const missing = missingRequired(activeTemplate, fieldInputs())
     if (missing.length) {
       setFormError(`Fill in: ${missing.map((field) => field.label).join(', ')}`)

@@ -32,7 +32,11 @@ export type DraftAttachment = {
   mime: string
   createdAt: number
   shapes: Shape[]
+  /** Set after a crop: the marks of the uncropped image. Its pixels live in media row `originalMediaId(id)`. */
+  original?: { shapes: Shape[] }
 }
+
+export const originalMediaId = (id: string) => `${id}:orig`
 
 export type DraftRow = {
   tabId: number
@@ -143,6 +147,7 @@ export async function getMedia(id: string): Promise<MediaRow | null> {
 export async function deleteMedia(id: string): Promise<void> {
   const { transaction, objectStore } = await store('media', 'readwrite')
   objectStore.delete(id)
+  objectStore.delete(originalMediaId(id)) // the pre-crop copy, if any
   await transactionDone(transaction)
 }
 
