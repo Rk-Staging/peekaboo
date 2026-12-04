@@ -1,4 +1,4 @@
-import { formatStamp, numberedSteps, severityLabel } from './format'
+import { formatStamp, networkOutcome, numberedSteps, severityLabel } from './format'
 import type { ReportInput } from './types'
 
 function section(title: string, body: string): string {
@@ -27,8 +27,8 @@ export function buildMarkdown(input: ReportInput): string {
     ? input.network
         .slice(0, 100)
         .map((entry) => {
-          const status = entry.status ? String(entry.status) : 'no response'
-          const flag = entry.failed ? ' failed' : ''
+          const status = entry.status ? String(entry.status) : networkOutcome(entry)
+          const flag = entry.failed ? ' failed' : entry.reason === 'abort' ? ' (cancelled by the page)' : ''
           return `- \`${entry.method}\` ${entry.url} → **${status}** (${entry.duration} ms)${flag}`
         })
         .join('\n')

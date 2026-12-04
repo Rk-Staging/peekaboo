@@ -44,6 +44,7 @@ function boot(): void {
       const parsed = JSON.parse(node.textContent) as HookState
       if (!parsed || !Array.isArray(parsed.console) || !Array.isArray(parsed.network)) return null
       return {
+        v: typeof parsed.v === 'number' ? parsed.v : undefined,
         console: parsed.console,
         network: parsed.network,
         nav: Array.isArray(parsed.nav) ? parsed.nav : [],
@@ -120,6 +121,8 @@ function boot(): void {
       console: prefer(memory.console, dom?.console),
       network: prefer(memory.network, dom?.network),
       environment: environment(),
+      // a buffer without a version was written by the first hook, which cannot be replaced
+      hookStale: dom ? dom.v == null : false,
     }
   }
 

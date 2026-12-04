@@ -14,6 +14,8 @@ export type NetworkEntry = {
   status: number
   duration: number
   failed: boolean
+  /** Why it ended. 'abort' = the page cancelled it; not counted as failed. Missing on rows from older hooks. */
+  reason?: 'http' | 'error' | 'abort' | 'timeout'
   kind: 'fetch' | 'xhr'
   at: number
 }
@@ -44,6 +46,8 @@ export type Snapshot = {
   console: ConsoleEntry[]
   network: NetworkEntry[]
   environment: EnvironmentInfo
+  /** An older Peekaboo hook is still running in this page: it must be refreshed. */
+  hookStale?: boolean
 }
 
 export type PageMetrics = {
@@ -78,6 +82,7 @@ export type ReportInput = {
 }
 
 export type HookState = {
+  v?: number
   console: ConsoleEntry[]
   network: NetworkEntry[]
   nav: { url: string; at: number }[]

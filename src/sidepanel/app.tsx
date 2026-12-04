@@ -6,6 +6,7 @@ import {
   clip,
   errorCount,
   failedCount,
+  networkOutcome,
   formatDuration,
   isWebUrl,
   pageLabel,
@@ -925,6 +926,11 @@ export function App() {
               )}
             />
           </InfoCard>
+          {snapshot?.hookStale && (
+            <p data-testid="stale-hook" className="rounded-xl bg-amber-50 px-3 py-2 text-xs font-bold text-amber-800">
+              This page still runs an older Peekaboo. Refresh the page to use the new version. Network data may be wrong until then.
+            </p>
+          )}
           <InfoCard
             testId="network-card"
             icon={<IconNetwork className="h-4 w-4 text-violet-600" />}
@@ -940,7 +946,7 @@ export function App() {
               render={(entry) => (
                 <span>
                   <span className="font-extrabold">{entry.method}</span> {shortUrl(entry.url)}{' '}
-                  <span className={entry.failed ? 'text-rose-600' : 'text-emerald-600'}>{entry.status || 'failed'}</span>{' '}
+                  <span className={entry.failed ? 'text-rose-600' : entry.reason === 'abort' ? 'text-slate-500' : 'text-emerald-600'}>{networkOutcome(entry)}</span>{' '}
                   <span className="text-slate-400">{entry.duration} ms</span>
                 </span>
               )}
@@ -1336,7 +1342,7 @@ function firstProblem(entries: ConsoleEntry[]): ConsoleEntry | undefined {
 function networkSummary(entries: NetworkEntry[]): string {
   const failed = entries.filter((entry) => entry.failed)
   if (!failed.length) return entries.length ? 'All good' : 'No requests'
-  if (failed.length === 1) return `1 failed (${failed[0].status || 'error'})`
+  if (failed.length === 1) return `1 failed (${networkOutcome(failed[0])})`
   return `${failed.length} failed`
 }
 

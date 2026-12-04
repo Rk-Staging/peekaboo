@@ -58,6 +58,14 @@ export function failedCount(entries: { failed: boolean }[]): number {
   return entries.filter((entry) => entry.failed).length
 }
 
+/** Short outcome for a network row: status code, or why there is none. */
+export function networkOutcome(entry: { status: number; reason?: 'http' | 'error' | 'abort' | 'timeout' }): string {
+  if (entry.reason === 'abort') return 'aborted'
+  if (entry.reason === 'timeout') return 'timeout'
+  if (entry.reason === 'error') return 'network error'
+  return entry.status ? String(entry.status) : entry.reason ? 'no response' : 'failed'
+}
+
 export function formatDuration(ms: number): string {
   const total = Math.max(0, Math.floor(ms / 1000))
   const minutes = Math.floor(total / 60)

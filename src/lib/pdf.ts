@@ -1,7 +1,7 @@
 import { PDFDocument, StandardFonts, rgb, type PDFFont, type PDFPage, type PDFImage } from 'pdf-lib'
 import devanagariUrl from '@fontsource/noto-sans-devanagari/files/noto-sans-devanagari-devanagari-400-normal.woff?url'
 import type { ReportInput } from '../shared/types'
-import { severityLabel } from '../shared/format'
+import { networkOutcome, severityLabel } from '../shared/format'
 
 const PAGE_WIDTH = 595.28
 const PAGE_HEIGHT = 841.89
@@ -167,9 +167,9 @@ export async function buildPdf(
   drawLines('Network', 13, bold)
   if (!input.network.length) drawLines('No network requests captured.', 10)
   for (const entry of input.network.slice(0, 60)) {
-    const status = entry.status ? String(entry.status) : 'no response'
+    const status = entry.status ? String(entry.status) : networkOutcome(entry)
     drawLines(
-      `${entry.method} ${entry.url} -> ${status} (${entry.duration} ms)${entry.failed ? ' FAILED' : ''}`,
+      `${entry.method} ${entry.url} -> ${status} (${entry.duration} ms)${entry.failed ? ' FAILED' : entry.reason === 'abort' ? ' (cancelled)' : ''}`,
       9,
     )
   }

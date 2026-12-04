@@ -4,6 +4,9 @@
  * Installed at document_start. Guarded so a second injection is a no-op.
  */
 const FLAG = '__PEEKABOO_HOOKED__'
+// Bump when the hook changes. A newer hook takes over from an older versioned one (the old one goes inert).
+// The first release stored `true` here: it cannot be switched off, so a page that still runs it needs a refresh.
+const HOOK_VERSION = 2
 
 type Level = 'log' | 'info' | 'warn' | 'error' | 'debug' | 'rejection'
 
@@ -14,19 +17,29 @@ type NetworkRow = {
   status: number
   duration: number
   failed: boolean
+  reason: 'http' | 'error' | 'abort' | 'timeout'
   kind: 'fetch' | 'xhr'
   at: number
 }
 type NavRow = { url: string; at: number }
 
-type HookState = { console: ConsoleRow[]; network: NetworkRow[]; nav: NavRow[] }
+type HookState = { v?: number; console: ConsoleRow[]; network: NetworkRow[]; nav: NavRow[] }
+type HookHandle = { v: number; off: () => void; state: HookState }
 
 function installPeekabooHook(): void {
-  const root = globalThis as typeof globalThis & { [FLAG]?: boolean }
-  if (root[FLAG]) return
-  root[FLAG] = true
-
-  const state: HookState = { console: [], network: [], nav: [] }
+  const root = globalThis as typeof globalThis & { [FLAG]?: HookHandle | true }
+  const previous = root[FLAG]
+  if (previous === true) return // legacy hook: cannot be replaced, the panel tells the user to refresh
+  if (previous) {
+    if (previous.v >= HOOK_VERSION) return
+    previous.off()
+  }
+  // Older hooks stay in the call chain but pass everything through once switched off, so nothing is logged twice.
+  const off = new AbortController()
+  const state: HookState = previous ? previous.state : { console: [], network: [], nav: [] }
+  state.v = HOOK_VERSION
+  root[FLAG] = { v: HOOK_VERSION, off: () => off.abort(), state }
+  const signal = off.signal
   const MAX = 200
   const MAX_MESSAGE = 4000
   let lastUrl = redactUrl(location.href)
@@ -81,6 +94,7 @@ function installPeekabooHook(): void {
   }
 
   function pushConsole(level: Level, message: string): void {
+    if (signal.aborted) return
     state.console.push({ level, message: message.slice(0, MAX_MESSAGE), at: Date.now() })
     if (state.console.length > MAX) state.console.splice(0, state.console.length - MAX)
     emit('console', state.console[state.console.length - 1])
@@ -88,6 +102,7 @@ function installPeekabooHook(): void {
   }
 
   function pushNetwork(entry: Omit<NetworkRow, 'at'>): void {
+    if (signal.aborted) return
     if (!/^https?:/i.test(entry.url)) return
     state.network.push({ ...entry, at: Date.now() })
     if (state.network.length > MAX) state.network.splice(0, state.network.length - MAX)
@@ -96,6 +111,7 @@ function installPeekabooHook(): void {
   }
 
   function pushNav(raw: string): void {
+    if (signal.aborted) return
     const url = redactUrl(raw)
     if (url === lastUrl) return
     lastUrl = url
@@ -132,7 +148,7 @@ function installPeekabooHook(): void {
     } catch {
       /* ignore */
     }
-  })
+  }, { signal })
 
   window.addEventListener('unhandledrejection', (event) => {
     try {
@@ -140,7 +156,7 @@ function installPeekabooHook(): void {
     } catch {
       /* ignore */
     }
-  })
+  }, { signal })
 
   const originalFetch = window.fetch.bind(window)
   window.fetch = function (input: RequestInfo | URL, init?: RequestInit) {
@@ -167,6 +183,7 @@ function installPeekabooHook(): void {
             status: response.status,
             duration: Math.round(performance.now() - started),
             failed: response.status >= 400,
+            reason: 'http',
             kind: 'fetch',
           })
         } catch {
@@ -176,12 +193,15 @@ function installPeekabooHook(): void {
       },
       (error: unknown) => {
         try {
+          const name = (error as { name?: string } | null)?.name
+          const reason = name === 'AbortError' ? 'abort' : name === 'TimeoutError' ? 'timeout' : 'error'
           pushNetwork({
             method,
             url,
             status: 0,
             duration: Math.round(performance.now() - started),
-            failed: true,
+            failed: reason !== 'abort',
+            reason,
             kind: 'fetch',
           })
         } catch {
@@ -200,7 +220,7 @@ function installPeekabooHook(): void {
   const xhrStates = new WeakMap<XMLHttpRequest, XhrState>()
   const originalOpen = XMLHttpRequest.prototype.open
   const originalSend = XMLHttpRequest.prototype.send
-  function finishXhr(call: XhrCall, status: number, failed: boolean): void {
+  function finishXhr(call: XhrCall, status: number, reason: NetworkRow['reason']): void {
     if (call.done) return
     call.done = true
     try {
@@ -209,7 +229,9 @@ function installPeekabooHook(): void {
         url: call.url,
         status,
         duration: Math.round(performance.now() - call.started),
-        failed,
+        // an abort is the page cancelling its own request (e.g. a newer one replaced it), not a failure
+        failed: reason === 'error' || reason === 'timeout' || (reason === 'http' && status >= 400),
+        reason,
         kind: 'xhr',
       })
     } catch {
@@ -239,17 +261,17 @@ function installPeekabooHook(): void {
           if (xhr.readyState !== 4 || !st.call) return
           const status = xhr.status
           // status 0 at readyState 4 means error/abort/timeout: wait for that event below
-          if (status > 0) finishXhr(st.call, status, status >= 400)
-        })
-        for (const name of ['error', 'abort', 'timeout']) {
+          if (status > 0) finishXhr(st.call, status, 'http')
+        }, { signal })
+        for (const name of ['error', 'abort', 'timeout'] as const) {
           xhr.addEventListener(name, () => {
-            if (st.call) finishXhr(st.call, xhr.status, true)
-          })
+            if (st.call) finishXhr(st.call, xhr.status, name)
+          }, { signal })
         }
         // loadend with status 0 and no error event is not a failure we can prove: record it as status 0, not failed
         xhr.addEventListener('loadend', () => {
-          if (st.call) finishXhr(st.call, xhr.status, xhr.status >= 400)
-        })
+          if (st.call) finishXhr(st.call, xhr.status, 'http')
+        }, { signal })
       }
     } catch {
       /* ignore */
@@ -287,14 +309,14 @@ function installPeekabooHook(): void {
     } catch {
       /* ignore */
     }
-  })
+  }, { signal })
   window.addEventListener('hashchange', () => {
     try {
       pushNav(location.href)
     } catch {
       /* ignore */
     }
-  })
+  }, { signal })
 
   window.addEventListener('message', (event) => {
     if (event.source !== window) return
@@ -302,7 +324,7 @@ function installPeekabooHook(): void {
     if (!data || data.source !== 'peekaboo' || data.kind !== 'request-sync') return
     emit('sync', state)
     flushDom()
-  })
+  }, { signal })
 
   document.addEventListener('peekaboo-clear', () => {
     state.console = []
@@ -310,7 +332,7 @@ function installPeekabooHook(): void {
     state.nav = []
     emit('sync', state)
     flushDom()
-  })
+  }, { signal })
 
   const armDom = () => flushDom()
   if (document.readyState === 'loading') {

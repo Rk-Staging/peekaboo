@@ -366,4 +366,126 @@ test.describe.serial('Peekaboo panel', () => {
     expect(byUrl('/xhr-api/onload')).toMatchObject({ status: 200, failed: false })
     await page.close()
   })
+
+  async function xhrPage(slowMs = 400) {
+    const base = 'http://127.0.0.1:8731'
+    await context.route(`${base}/xhr-test*`, (route) =>
+      route.fulfill({ contentType: 'text/html', body: '<!doctype html><title>xhr</title><body>xhr</body>' }),
+    )
+    await context.route(`${base}/xhr-api/**`, async (route) => {
+      if (new URL(route.request().url()).pathname.endsWith('/slow')) await new Promise((r) => setTimeout(r, slowMs))
+      await route.fulfill({ status: 200, contentType: 'application/json', body: '{"ok":true}' }).catch(() => undefined)
+    })
+    const page = await context.newPage()
+    await page.goto(`${base}/xhr-test`)
+    return page
+  }
+  const networkRows = (page: Page) =>
+    page.evaluate(
+      () =>
+        JSON.parse(document.getElementById('peekaboo-buffer')!.textContent || '{}').network as Array<{
+          url: string
+          method: string
+          status: number
+          failed: boolean
+          reason?: string
+        }>,
+    )
+
+  test('AngularJS-style XHR (onload property, POST 200) is not failed', async () => {
+    const page = await xhrPage()
+    await page.evaluate(
+      () =>
+        new Promise<void>((resolve) => {
+          const xhr = new XMLHttpRequest()
+          xhr.open('POST', '/xhr-api/prapp/index.php/department/department_dropdown', true)
+          xhr.onload = () => resolve()
+          xhr.onerror = xhr.onabort = xhr.ontimeout = () => resolve()
+          xhr.send('{}')
+        }),
+    )
+    const rows = await networkRows(page)
+    expect(rows).toHaveLength(1)
+    expect(rows[0]).toMatchObject({ method: 'POST', status: 200, failed: false, reason: 'http' })
+    await page.close()
+  })
+
+  test('an XHR aborted by the page is cancelled, not failed; a duplicate keeps its own result', async () => {
+    const page = await xhrPage()
+    await page.evaluate(async () => {
+      const first = new XMLHttpRequest()
+      first.open('POST', '/xhr-api/slow?x=1', true)
+      first.send('{}')
+      await new Promise((r) => setTimeout(r, 50))
+      first.abort() // page replaces the request with an identical one
+      await new Promise<void>((resolve) => {
+        const second = new XMLHttpRequest()
+        second.open('POST', '/xhr-api/slow?x=1', true)
+        second.onload = () => resolve()
+        second.send('{}')
+      })
+    })
+    const rows = await networkRows(page)
+    expect(rows).toHaveLength(2)
+    expect(rows[0]).toMatchObject({ status: 0, failed: false, reason: 'abort' })
+    expect(rows[1]).toMatchObject({ status: 200, failed: false, reason: 'http' })
+    await page.close()
+  })
+
+  test('zone.js-style patch after the hook and axios-style timeout are recorded with a reason', async () => {
+    const page = await xhrPage(600)
+    await page.evaluate(async () => {
+      // zone.js-style: wraps send after the hook and listens with addEventListener
+      const hooked = XMLHttpRequest.prototype.send
+      XMLHttpRequest.prototype.send = function (body?: Document | XMLHttpRequestBodyInit | null) {
+        this.addEventListener('load', () => undefined)
+        return hooked.call(this, body)
+      }
+      await new Promise<void>((resolve) => {
+        const xhr = new XMLHttpRequest()
+        xhr.open('GET', '/xhr-api/zone', true)
+        xhr.addEventListener('loadend', () => resolve())
+        xhr.send()
+      })
+      // axios-style: timeout property, loadend handler
+      await new Promise<void>((resolve) => {
+        const xhr = new XMLHttpRequest()
+        xhr.open('GET', '/xhr-api/slow', true)
+        xhr.timeout = 100
+        xhr.onloadend = () => resolve()
+        xhr.send()
+      })
+    })
+    const rows = await networkRows(page)
+    expect(rows).toHaveLength(2)
+    expect(rows[0]).toMatchObject({ status: 200, failed: false })
+    expect(rows[1]).toMatchObject({ status: 0, failed: true, reason: 'timeout' })
+    await page.close()
+  })
+
+  test('a newer hook takes over from an older versioned hook without double logging', async () => {
+    const manifest = JSON.parse(fs.readFileSync(path.join(extensionPath, 'manifest.json'), 'utf8')) as {
+      content_scripts: { js: string[]; world?: string }[]
+    }
+    const hookFile = manifest.content_scripts.find((s) => s.world === 'MAIN')!.js[0]
+    const source = fs.readFileSync(path.join(extensionPath, hookFile), 'utf8')
+    const page = await xhrPage()
+    // pretend the running hook is an old version, then load the current hook again (extension update)
+    await page.evaluate(() => {
+      ;(window as unknown as { __PEEKABOO_HOOKED__: { v: number } }).__PEEKABOO_HOOKED__.v = 1
+    })
+    await page.addScriptTag({ content: source })
+    await page.evaluate(
+      () =>
+        new Promise<void>((resolve) => {
+          const xhr = new XMLHttpRequest()
+          xhr.open('GET', '/xhr-api/once', true)
+          xhr.onload = () => resolve()
+          xhr.send()
+        }),
+    )
+    const rows = await networkRows(page)
+    expect(rows.filter((r) => r.url.includes('/xhr-api/once'))).toHaveLength(1)
+    await page.close()
+  })
 })
