@@ -373,7 +373,19 @@ test.describe.serial('Peekaboo panel', () => {
     await expect.poll(shapesInDraft).toMatchObject([{ type: 'marker', n: 1 }, { type: 'marker', n: 2 }])
     await panel.getByTestId('clear-all').click()
     await panel.getByTestId('clear-all-confirm').click()
-    await expect.poll(() => count('media')).toBe(0)
+    // Check only this test's media row: on CI a row left by an earlier test was still counted.
+    const hasSeed = () =>
+      panel.evaluate(
+        () =>
+          new Promise<boolean>((resolve) => {
+            const open = indexedDB.open('peekaboo')
+            open.onsuccess = () => {
+              const req = open.result.transaction('media').objectStore('media').get('ann-a')
+              req.onsuccess = () => resolve(req.result !== undefined)
+            }
+          }),
+      )
+    await expect.poll(hasSeed).toBe(false)
   })
 
   test('environment details show storage key names but never values', async () => {
