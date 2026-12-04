@@ -92,7 +92,8 @@ test.describe.serial('Peekaboo panel', () => {
     await demo.locator('#cvc').blur()
     await demo.getByRole('button', { name: 'Try payment again' }).click()
     const steps = panel.getByTestId('steps')
-    await expect.poll(async () => steps.inputValue()).toContain('ada@example.com')
+    await expect.poll(async () => steps.inputValue()).toContain('Entered an email in')
+    await expect.poll(async () => steps.inputValue()).not.toContain('ada@example.com')
     await expect.poll(async () => steps.inputValue()).toContain('Try payment again')
     await expect.poll(async () => steps.inputValue()).toContain('password')
     await expect.poll(async () => steps.inputValue()).not.toContain(secret)
@@ -115,7 +116,8 @@ test.describe.serial('Peekaboo panel', () => {
     await expect.poll(async () => preview.textContent()).toContain('the card was declined by the bank')
     await expect.poll(async () => preview.textContent()).toContain('/api/checkout')
     await expect.poll(async () => preview.textContent()).toContain('500')
-    await expect.poll(async () => preview.textContent()).toContain('ada@example.com')
+    await expect.poll(async () => preview.textContent()).toContain('Entered an email in')
+    await expect.poll(async () => preview.textContent()).not.toContain('ada@example.com')
     await expect.poll(async () => preview.textContent()).not.toContain('super-secret-cvc')
     fs.mkdirSync(artifactDir, { recursive: true })
     await panel.screenshot({ path: path.join(artifactDir, 'peekaboo_side_panel.png'), fullPage: true })
@@ -145,7 +147,7 @@ test.describe.serial('Peekaboo panel', () => {
     await expect(panel.getByRole('status').filter({ hasText: 'Copied Markdown' })).toBeVisible()
     await panel.getByTestId('save-report').click()
     await expect(panel.getByTestId('history')).toBeVisible()
-    await expect(panel.getByRole('heading', { name: /card was declined/i })).toBeVisible()
+    await expect(panel.getByRole('heading', { name: /api\/checkout failed/i })).toBeVisible()
     await panel.screenshot({ path: path.join(artifactDir, 'peekaboo_history.png'), fullPage: true })
   })
 
@@ -718,6 +720,124 @@ test.describe.serial('Peekaboo panel', () => {
     await panel.reload()
   })
 
+  // ---- staging and 2.0 tester fixes ------------------------------------------------------------
+  test('emails, user names and phones are masked in steps and every export; duplicates and unlabeled fields', async () => {
+    await panel.reload()
+    const email = 'staging.person@example.org'
+    const user = 'staging-login-77'
+    const phone = '+91 98765 43210'
+    await demo.evaluate(() => {
+      const add = (html: string) => document.body.insertAdjacentHTML('beforeend', html)
+      add('<input id="fx-user" name="username" autocomplete="username">')
+      add('<input id="fx-phone" type="tel">')
+      add('<input class="ng-pristine q-box" type="search">')
+    })
+    await demo.locator('#email').fill(email)
+    await demo.locator('#email').blur()
+    await demo.locator('#fx-user').fill(user)
+    await demo.locator('#fx-user').blur()
+    await demo.locator('#fx-phone').fill(phone)
+    await demo.locator('#fx-phone').blur()
+    // a search box that gets two change events for one edit, with no label at all
+    await demo.locator('input.q-box').fill('all a')
+    // first on Enter, again on blur a few seconds later (the old 2 s window missed this)
+    await demo.locator('input.q-box').evaluate((el) => el.dispatchEvent(new Event('change', { bubbles: true })))
+    await demo.waitForTimeout(2300)
+    await demo.locator('input.q-box').evaluate((el) => el.dispatchEvent(new Event('change', { bubbles: true })))
+    const steps = panel.getByTestId('steps')
+    await expect.poll(async () => steps.inputValue()).toContain('Entered "all a" in "input[type=search].q-box"')
+    const text = await steps.inputValue()
+    expect(text).toContain('Entered an email in "Email"')
+    expect(text).toContain('Entered a user name in')
+    expect(text).toContain('Entered a phone number in')
+    expect(text.split('Entered "all a"').length - 1).toBe(1)
+    for (const secret of [email, user, phone]) expect(text).not.toContain(secret)
+
+    const zipDownload = panel.waitForEvent('download')
+    await panel.getByRole('button', { name: 'Download ZIP' }).click()
+    const zipPath = path.join(profile, 'masked.zip')
+    await (await zipDownload).saveAs(zipPath)
+    const htmlDownload = panel.waitForEvent('download')
+    await panel.getByRole('button', { name: 'Export HTML' }).click()
+    const htmlPath = path.join(profile, 'masked.html')
+    await (await htmlDownload).saveAs(htmlPath)
+    const files = { ...unzipSync(fs.readFileSync(zipPath)), 'report.html': new Uint8Array(fs.readFileSync(htmlPath)) }
+    for (const [name, bytes] of Object.entries(files)) {
+      for (const secret of [email, user, phone]) expect(Buffer.from(bytes).toString('utf8'), name).not.toContain(secret)
+    }
+    expect(await panel.getByTestId('markdown-preview').textContent()).not.toContain(email)
+  })
+
+  test('network list says when rows are hidden and Show all lists them', async () => {
+    await demo.evaluate(async () => {
+      await Promise.all(Array.from({ length: 35 }, (_, i) => fetch(`/?row=${i}`).catch(() => undefined)))
+    })
+    await panel.reload()
+    await panel.getByTestId('network-card').click()
+    const count = panel.getByTestId('network-list-count')
+    await expect(count).toContainText(/Latest 30 of \d+, all rows are in the export/)
+    await expect(panel.getByTestId('network-list').locator('li')).toHaveCount(30)
+    await count.getByRole('button', { name: 'Show all' }).click()
+    await expect.poll(async () => panel.getByTestId('network-list').locator('li').count()).toBeGreaterThanOrEqual(35)
+  })
+
+  test('every shortcut gets its suggested key, and Settings says so', async () => {
+    const commands = await worker.evaluate(() => chrome.commands.getAll())
+    expect(commands.map((command) => [command.name, command.shortcut])).toEqual(
+      expect.arrayContaining([
+        ['_execute_action', 'Alt+Shift+K'],
+        ['peekaboo-screenshot', 'Alt+Shift+S'],
+        ['peekaboo-fullpage', 'Alt+Shift+F'],
+        ['peekaboo-record', 'Alt+Shift+V'],
+      ]),
+    )
+    await panel.getByRole('button', { name: 'Settings' }).click()
+    await expect(panel.getByTestId('shortcuts')).toContainText('Alt+Shift+V')
+    await expect(panel.getByTestId('shortcut-not-set')).toHaveCount(0)
+    await panel.getByRole('button', { name: 'Done' }).click()
+  })
+
+  test('Enter applies a crop the same way the check button does', async () => {
+    const tabId = Number(new URL(panel.url()).searchParams.get('tabId'))
+    await panel.evaluate(
+      (id) =>
+        new Promise<void>((resolve) => {
+          const canvas = document.createElement('canvas')
+          canvas.width = 400
+          canvas.height = 200
+          canvas.getContext('2d')!.fillRect(0, 0, 400, 200)
+          canvas.toBlob((blob) => {
+            const open = indexedDB.open('peekaboo')
+            open.onsuccess = () => {
+              const tx = open.result.transaction(['media', 'drafts'], 'readwrite')
+              tx.objectStore('media').put({ id: 'crop-a', name: 'crop-a.png', mime: 'image/png', blob })
+              tx.objectStore('drafts').put({
+                tabId: id, title: 'Crop', titleDirty: true, steps: '', stepsDirty: false, expected: '', actual: '', actualDirty: false,
+                severity: 'medium', updatedAt: Date.now(),
+                attachments: [{ id: 'crop-a', kind: 'screenshot', name: 'crop-a.png', mime: 'image/png', createdAt: 1, shapes: [] }],
+              })
+              tx.oncomplete = () => resolve()
+            }
+          })
+        }),
+      tabId,
+    )
+    await panel.reload()
+    await panel.getByRole('toolbar', { name: 'Annotation tools' }).getByRole('button', { name: 'Crop', exact: true }).click()
+    const box = (await panel.getByTestId('annotator').boundingBox())!
+    await panel.mouse.move(box.x + box.width * 0.1, box.y + box.height * 0.1)
+    await panel.mouse.down()
+    await panel.mouse.move(box.x + box.width * 0.6, box.y + box.height * 0.7, { steps: 5 })
+    await panel.mouse.up()
+    await expect(panel.getByTestId('crop-confirm')).toBeVisible()
+    await panel.keyboard.press('Enter')
+    await expect(panel.getByTestId('reset-crop')).toBeVisible()
+    await expect(panel.getByRole('status').filter({ hasText: 'Cropped' })).toBeVisible()
+    await panel.getByTestId('clear-all').click()
+    await panel.getByTestId('clear-all-confirm').click()
+    await expect.poll(() => count('media')).toBe(0)
+  })
+
   test('keeps long console messages whole', async () => {
     const long = 'L'.repeat(1500)
     await demo.evaluate((message) => console.error(message), long)
@@ -778,6 +898,7 @@ test.describe.serial('Peekaboo panel', () => {
       chrome.permissions.request = (() => Promise.resolve(false)) as unknown as typeof chrome.permissions.request
     })
     await panel.getByRole('button', { name: 'Screenshot' }).click()
+    await expect(panel.getByRole('status').filter({ hasText: 'Chrome is asking for permission' })).toBeVisible()
     await expect(panel.getByRole('status').filter({ hasText: 'needs your OK' })).toBeVisible()
     await expect(panel.getByTestId('thumbnails').getByRole('button', { name: /Select screenshot/ })).toHaveCount(0)
     await expect(panel.getByRole('button', { name: 'Screenshot' })).toBeEnabled()

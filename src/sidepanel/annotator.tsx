@@ -102,18 +102,26 @@ export function Annotator({ url, shapes, tool, onChange, onCrop }: Props) {
   useEffect(() => {
     if (!crop) return
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Enter') confirmCrop()
-      if (event.key === 'Escape') cancelCrop()
+      if (event.key !== 'Enter' && event.key !== 'Escape') return
+      // Enter on a focused toolbar button would also "click" it; take the key for the crop instead.
+      event.preventDefault()
+      event.stopPropagation()
+      if (event.key === 'Enter') confirmCrop(crop)
+      else cancelCrop()
     }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
+    window.addEventListener('keydown', onKey, true)
+    return () => window.removeEventListener('keydown', onKey, true)
   }, [crop])
 
-  function confirmCrop() {
-    const box = cropRef.current
+  // The latest onCrop, so a key handler made in an earlier render never calls a stale one.
+  const onCropRef = useRef(onCrop)
+  onCropRef.current = onCrop
+
+  function confirmCrop(fallback?: Box | null) {
+    const box = cropRef.current ?? fallback ?? null
     cropRef.current = null
     setCrop(null)
-    if (box && box.w > 0.02 && box.h > 0.02) onCrop(box)
+    if (box && box.w > 0.02 && box.h > 0.02) onCropRef.current(box)
     else paint()
   }
 
@@ -298,7 +306,7 @@ export function Annotator({ url, shapes, tool, onChange, onCrop }: Props) {
       )}
       {crop && (
         <div className="absolute bottom-2 right-2 z-10 flex gap-2" role="group" aria-label="Crop">
-          <button type="button" data-testid="crop-confirm" className="rounded-full bg-emerald-600 px-3 py-1 text-xs font-extrabold text-white shadow" onClick={confirmCrop}>
+          <button type="button" data-testid="crop-confirm" className="rounded-full bg-emerald-600 px-3 py-1 text-xs font-extrabold text-white shadow" onClick={() => confirmCrop()}>
             ✓ Crop
           </button>
           <button type="button" data-testid="crop-cancel" className="rounded-full bg-slate-800 px-3 py-1 text-xs font-extrabold text-white shadow" onClick={cancelCrop}>

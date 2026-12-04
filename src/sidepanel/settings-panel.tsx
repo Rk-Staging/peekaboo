@@ -126,7 +126,14 @@ export function SettingsPanel({ settings, onChange, onClose, onClearCaptured, te
             {commands.map((command) => (
               <li key={command.name} className="flex items-center justify-between gap-2 text-xs font-bold text-slate-700">
                 <span>{command.description}</span>
-                <kbd className="rounded-lg bg-slate-100 px-2 py-0.5 font-mono text-[11px] text-slate-600">{command.shortcut || 'Not set'}</kbd>
+                {command.shortcut ? (
+                  <kbd className="rounded-lg bg-slate-100 px-2 py-0.5 font-mono text-[11px] text-slate-600">{command.shortcut}</kbd>
+                ) : (
+                  // Chrome leaves a suggested key unset when another extension or Chrome itself already uses it.
+                  <span data-testid="shortcut-not-set" className="rounded-lg bg-amber-100 px-2 py-0.5 text-right text-[11px] font-extrabold text-amber-800">
+                    Not set, set it in chrome://extensions/shortcuts
+                  </span>
+                )}
               </li>
             ))}
           </ul>

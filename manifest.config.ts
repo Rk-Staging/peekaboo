@@ -3,7 +3,7 @@ import { defineManifest } from '@crxjs/vite-plugin'
 export default defineManifest({
   manifest_version: 3,
   name: 'Peekaboo',
-  version: '2.2.0',
+  version: '2.2.1',
   minimum_chrome_version: '116',
   description:
     'Capture a bug on any page: screenshot, recording, console, network, and a local report. Nothing leaves your device.',
@@ -68,8 +68,8 @@ export default defineManifest({
   commands: {
     _execute_action: {
       suggested_key: {
-        default: 'Alt+Shift+B',
-        mac: 'Alt+Shift+B',
+        default: 'Alt+Shift+K',
+        mac: 'Alt+Shift+K',
       },
       description: 'Open Peekaboo',
     },
@@ -82,7 +82,7 @@ export default defineManifest({
       description: 'Full-page capture to this tab\'s draft',
     },
     'peekaboo-record': {
-      suggested_key: { default: 'Alt+Shift+R', mac: 'Alt+Shift+R' },
+      suggested_key: { default: 'Alt+Shift+V', mac: 'Alt+Shift+V' },
       description: 'Start or stop recording this tab',
     },
   },

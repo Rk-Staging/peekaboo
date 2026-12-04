@@ -102,7 +102,7 @@ try {
               tx.objectStore('media').put({ id: 'store-shot', name: 'screenshot.png', mime: 'image/png', blob })
               tx.objectStore('drafts').put({
                 tabId: tab, title: 'Payment failed: the card was declined by the bank.', titleDirty: true,
-                steps: '1. Opened "Checkout"\n2. Entered "ada@example.com" in "Email"\n3. Entered a password in "CVC"\n4. Clicked "Try payment again"',
+                steps: '1. Opened "Checkout"\n2. Entered an email in "Email"\n3. Entered a password in "CVC"\n4. Clicked "Try payment again"',
                 stepsDirty: true, expected: 'The order is paid', actual: 'Payment failed: the card was declined by the bank.', actualDirty: true,
                 severity: 'high', updatedAt: Date.now(),
                 attachments: [{ id: 'store-shot', kind: 'screenshot', name: 'screenshot.png', mime: 'image/png', createdAt: 1, shapes: marks }],
