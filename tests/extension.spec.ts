@@ -292,6 +292,8 @@ test.describe.serial('Peekaboo panel', () => {
     expect(upgraded.drafts).toBeGreaterThanOrEqual(1)
     await panel.getByTestId('delete-all').click()
     await panel.getByTestId('delete-all-confirm').click()
+    // Wait for the delete to finish: a reload mid-delete left media 'v1-m' behind on CI.
+    await expect.poll(() => count('media')).toBe(0)
     await panel.reload()
   })
 
@@ -373,19 +375,7 @@ test.describe.serial('Peekaboo panel', () => {
     await expect.poll(shapesInDraft).toMatchObject([{ type: 'marker', n: 1 }, { type: 'marker', n: 2 }])
     await panel.getByTestId('clear-all').click()
     await panel.getByTestId('clear-all-confirm').click()
-    // Check only this test's media row: on CI a row left by an earlier test was still counted.
-    const hasSeed = () =>
-      panel.evaluate(
-        () =>
-          new Promise<boolean>((resolve) => {
-            const open = indexedDB.open('peekaboo')
-            open.onsuccess = () => {
-              const req = open.result.transaction('media').objectStore('media').get('ann-a')
-              req.onsuccess = () => resolve(req.result !== undefined)
-            }
-          }),
-      )
-    await expect.poll(hasSeed).toBe(false)
+    await expect.poll(() => count('media')).toBe(0)
   })
 
   test('environment details show storage key names but never values', async () => {
