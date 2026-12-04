@@ -99,6 +99,7 @@ export function platformName(userAgent: string, platform: string): string {
 export function environmentDetails(env: EnvironmentInfo | null): { label: string; value: string }[] {
   if (!env) return []
   const rows: { label: string; value: string }[] = []
+  if (env.environmentLabel) rows.push({ label: 'Environment', value: env.environmentLabel.name })
   if (env.zoom != null) rows.push({ label: 'Zoom', value: `${Math.round(env.zoom * 100)}%` })
   if (env.locale) rows.push({ label: 'Locale', value: env.locale })
   if (env.colorScheme) rows.push({ label: 'Color scheme', value: env.colorScheme })

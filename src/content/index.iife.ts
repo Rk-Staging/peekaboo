@@ -1,5 +1,6 @@
+import { BANNER_KEY, matchBanner, parseBanners } from '../lib/banner'
 import { capKeys, cookieNames } from '../lib/env-extra'
-import type { ConsoleEntry, EnvironmentInfo, HookState, NetworkEntry, PageMetrics, Snapshot, Step } from '../shared/types'
+import type { BannerRule, ConsoleEntry, EnvironmentInfo, HookState, NetworkEntry, PageMetrics, Snapshot, Step } from '../shared/types'
 import { browserName, platformName } from '../shared/format'
 
 const INSTALLED = '__peekabooContentInstalled__'
@@ -10,6 +11,9 @@ function boot(): void {
   marker[INSTALLED] = true
 
   let steps: Step[] = []
+  // Opt-in activity buffer: only raises the step cap. Console and network are already capped in the hook.
+  let bufferOn = false
+  let banners: BannerRule[] = []
   const memory: HookState = { console: [], network: [], nav: [] }
   let notifyTimer = 0
 
@@ -27,9 +31,10 @@ function boot(): void {
     const last = steps[steps.length - 1]
     if (last && last.text === cleaned && Date.now() - last.at < 2000) return
     steps.push({ id: `${Date.now()}-${steps.length}`, text: cleaned.slice(0, 180), at: Date.now() })
-    if (steps.length > 60) {
+    const max = bufferOn ? 100 : 60
+    if (steps.length > max) {
       const first = steps[0]
-      steps = [first, ...steps.slice(-59)]
+      steps = [first, ...steps.slice(-(max - 1))]
     }
     notify()
   }
@@ -113,6 +118,7 @@ function boot(): void {
       locale: (navigator.languages?.length ? navigator.languages : [navigator.language]).join(', '),
       colorScheme: window.matchMedia ? (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light') : 'unknown',
       ...storageKeys(),
+      ...(bannerRule ? { environmentLabel: { name: bannerRule.name, color: bannerRule.color } } : {}),
     }
   }
 
@@ -130,6 +136,7 @@ function boot(): void {
   }
 
   function buildSnapshot(): Snapshot {
+    applyBanner()
     const dom = readDom()
     if (dom) takeNav(dom.nav)
     return {
@@ -218,6 +225,56 @@ function boot(): void {
     }
   }
 
+  // ---- environment banner (isolated world, shadow DOM so page CSS cannot restyle it) ----
+  const BANNER_ID = 'peekaboo-env-banner'
+  let bannerRule: BannerRule | null = null
+
+  function readableText(color: string): string {
+    const n = parseInt(color.slice(1), 16)
+    const luminance = (0.299 * (n >> 16) + 0.587 * ((n >> 8) & 255) + 0.114 * (n & 255)) / 255
+    return luminance > 0.62 ? '#1b1230' : '#ffffff'
+  }
+
+  function applyBanner(): void {
+    bannerRule = matchBanner(banners, location.href)
+    const existing = document.getElementById(BANNER_ID)
+    if (!bannerRule) {
+      existing?.remove()
+      return
+    }
+    const text = `${bannerRule.name} - ${location.host}`
+    const host = existing ?? document.createElement('div')
+    if (!existing) {
+      host.id = BANNER_ID
+      host.style.cssText = 'all:initial;position:fixed;top:0;left:0;right:0;z-index:2147483646;pointer-events:none;'
+      host.attachShadow({ mode: 'open' })
+      document.documentElement.appendChild(host)
+    }
+    const root = host.shadowRoot as ShadowRoot
+    const signature = `${text}|${bannerRule.color}`
+    if (host.dataset.sig === signature) return
+    host.dataset.sig = signature
+    root.textContent = ''
+    const bar = document.createElement('div')
+    bar.textContent = text
+    bar.setAttribute('style', `background:${bannerRule.color};color:${readableText(bannerRule.color)};font:700 12px/22px system-ui,sans-serif;text-align:center;height:22px;letter-spacing:.04em;text-transform:uppercase;box-shadow:0 1px 4px rgba(0,0,0,.3)`)
+    root.appendChild(bar)
+  }
+
+  chrome.storage.local.get([BANNER_KEY, 'settings']).then((stored) => {
+    banners = parseBanners(stored[BANNER_KEY])
+    bufferOn = (stored.settings as { bufferOn?: boolean } | undefined)?.bufferOn === true
+    applyBanner()
+  }).catch(() => undefined)
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area !== 'local') return
+    if (changes[BANNER_KEY]) {
+      banners = parseBanners(changes[BANNER_KEY].newValue)
+      applyBanner()
+    }
+    if (changes.settings) bufferOn = (changes.settings.newValue as { bufferOn?: boolean } | undefined)?.bufferOn === true
+  })
+
   document.addEventListener('click', onClick, true)
   document.addEventListener('change', onChange, true)
 
@@ -277,10 +334,21 @@ function boot(): void {
   }
 
   chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
-    const msg = message as { type?: string; y?: number; hideFixed?: boolean }
+    const msg = message as { type?: string; y?: number; hideFixed?: boolean; ms?: number }
     if (!msg.type?.startsWith('peekaboo:')) return undefined
     if (msg.type === 'peekaboo:get-snapshot') {
       sendResponse(buildSnapshot())
+      return true
+    }
+    if (msg.type === 'peekaboo:get-window') {
+      // Only the events of the last ms milliseconds. The page's own lists are not changed.
+      const since = Date.now() - Math.max(1000, Math.min(msg.ms ?? 30_000, 120_000))
+      const snap = buildSnapshot()
+      sendResponse({
+        steps: snap.steps.filter((row) => row.at >= since),
+        console: snap.console.filter((row) => row.at >= since),
+        network: snap.network.filter((row) => row.at >= since),
+      })
       return true
     }
     if (msg.type === 'peekaboo:clear') {
