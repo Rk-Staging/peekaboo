@@ -3,14 +3,17 @@
  * are wrapped so failures can be copied into a local bug report.
  * Installed at document_start. Guarded so a second injection is a no-op.
  */
+import { redactUrl as redactShared } from '../lib/redact'
+
 const FLAG = '__PEEKABOO_HOOKED__'
 // Bump when the hook changes. A newer hook takes over from an older versioned one (the old one goes inert).
 // The first release stored `true` here: it cannot be switched off, so a page that still runs it needs a refresh.
-const HOOK_VERSION = 2
+const HOOK_VERSION = 3
 
 type Level = 'log' | 'info' | 'warn' | 'error' | 'debug' | 'rejection'
 
-type ConsoleRow = { level: Level; message: string; at: number }
+// uncaught: from window.onerror / unhandledrejection; source: origin of the script that threw ('' when unknown)
+type ConsoleRow = { level: Level; message: string; at: number; uncaught?: boolean; source?: string }
 type NetworkRow = {
   method: string
   url: string
@@ -58,21 +61,7 @@ function installPeekabooHook(): void {
   }
 
   function redactUrl(raw: string): string {
-    try {
-      const url = new URL(raw, location.href)
-      if (url.username || url.password) {
-        url.username = ''
-        url.password = ''
-      }
-      for (const key of [...url.searchParams.keys()]) {
-        if (/token|password|passwd|secret|key|auth|session|code|signature/i.test(key)) {
-          url.searchParams.set(key, 'REDACTED')
-        }
-      }
-      return url.href.slice(0, 500)
-    } catch {
-      return String(raw).slice(0, 500)
-    }
+    return redactShared(raw, location.href)
   }
 
   function emit(kind: 'console' | 'network' | 'nav' | 'sync', payload: unknown): void {
@@ -100,9 +89,9 @@ function installPeekabooHook(): void {
     node.textContent = text
   }
 
-  function pushConsole(level: Level, message: string): void {
+  function pushConsole(level: Level, message: string, extra: { uncaught?: boolean; source?: string } = {}): void {
     if (signal.aborted) return
-    state.console.push({ level, message: message.slice(0, MAX_MESSAGE), at: Date.now() })
+    state.console.push({ level, message: message.slice(0, MAX_MESSAGE), at: Date.now(), ...extra })
     if (state.console.length > MAX) state.console.splice(0, state.console.length - MAX)
     emit('console', state.console[state.console.length - 1])
     flushDom()
@@ -151,7 +140,13 @@ function installPeekabooHook(): void {
   window.addEventListener('error', (event) => {
     try {
       const message = event.message || 'Script error'
-      pushConsole('error', message)
+      let source = ''
+      try {
+        source = event.filename ? new URL(event.filename, location.href).origin : ''
+      } catch {
+        source = ''
+      }
+      pushConsole('error', message, { uncaught: true, source })
     } catch {
       /* ignore */
     }
@@ -159,7 +154,7 @@ function installPeekabooHook(): void {
 
   window.addEventListener('unhandledrejection', (event) => {
     try {
-      pushConsole('rejection', serialize(event.reason))
+      pushConsole('rejection', serialize(event.reason), { uncaught: true })
     } catch {
       /* ignore */
     }

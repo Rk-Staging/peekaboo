@@ -6,6 +6,10 @@ export type ConsoleEntry = {
   level: ConsoleLevel
   message: string
   at: number
+  /** Thrown, not logged: window.onerror or an unhandled rejection. */
+  uncaught?: boolean
+  /** Origin of the script that threw, when the browser tells us. */
+  source?: string
 }
 
 export type NetworkEntry = {
