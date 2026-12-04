@@ -682,6 +682,24 @@ test.describe.serial('Peekaboo panel', () => {
     expect(steps).not.toContain('Opened')
     await panel.getByTestId('show-all').click()
     await expect(list).toContainText('old-error-outside-window')
+    // The draft is saved 200 ms after a change. Wait for it, or a quick reload keeps the windowed
+    // steps marked as edited and later tests see stale steps (seen on CI).
+    const tabId = Number(new URL(panel.url()).searchParams.get('tabId'))
+    await expect
+      .poll(() =>
+        panel.evaluate(
+          (id) =>
+            new Promise<boolean | undefined>((resolve) => {
+              const open = indexedDB.open('peekaboo')
+              open.onsuccess = () => {
+                const req = open.result.transaction('drafts').objectStore('drafts').get(id)
+                req.onsuccess = () => resolve(req.result?.stepsDirty)
+              }
+            }),
+          tabId,
+        ),
+      )
+      .not.toBe(true)
     await panel.evaluate(async () => {
       await chrome.storage.local.remove('settings')
       await chrome.storage.sync.clear()
