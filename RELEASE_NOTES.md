@@ -1,5 +1,15 @@
 # Release notes
 
+## 2.2.2
+
+- Text box and Text tools work in real Chrome: a click or drag opens a box that takes focus, Enter adds it, Esc cancels, clicking away adds it, and the box grows to show every wrapped line (also in the PDF, ZIP and HTML image).
+- Reset crop still works after the panel is closed and reopened.
+- Settings lists Alt+Shift+K (Open Peekaboo) with the other shortcuts.
+- Steps: no "Navigated to" right after "Opened" for the same page. Later moves read like `Navigated to "Zero Touch" (#/zero-touch-...)`; the full URL stays in the report's URL field.
+- Steps: typing into the same field again within one form fill keeps one "Entered ..." step for it (the last); a click or navigation starts a new fill.
+- Save report keeps exactly what is on the form. The panel no longer carries the last tab's page data onto a tab with none (a PDF, a new tab), and Save on such an empty tab says so instead of storing "Untitled bug".
+- Store images remade for 2.2.2.
+
 ## 2.2.1
 
 Fixes from a real staging test and the 2.0 test pass.

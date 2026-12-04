@@ -3,7 +3,7 @@ import { defineManifest } from '@crxjs/vite-plugin'
 export default defineManifest({
   manifest_version: 3,
   name: 'Peekaboo',
-  version: '2.2.1',
+  version: '2.2.2',
   minimum_chrome_version: '116',
   description:
     'Capture a bug on any page: screenshot, recording, console, network, and a local report. Nothing leaves your device.',

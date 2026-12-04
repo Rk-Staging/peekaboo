@@ -34,13 +34,13 @@ npm install
 npm run build
 ```
 
-`npm run build` typechecks, writes the unpacked extension to `dist/`, and creates `release/peekaboo-2.2.1.zip` for the Chrome Web Store. The zip has `manifest.json` at its root.
+`npm run build` typechecks, writes the unpacked extension to `dist/`, and creates `release/peekaboo-2.2.2.zip` for the Chrome Web Store. The zip has `manifest.json` at its root.
 
 ### Load unpacked
 
 1. Open `chrome://extensions`.
 2. Turn on **Developer mode**.
-3. Choose **Load unpacked** and select the `dist` folder (or the folder you get by unzipping `release/peekaboo-2.2.1.zip`).
+3. Choose **Load unpacked** and select the `dist` folder (or the folder you get by unzipping `release/peekaboo-2.2.2.zip`).
 4. Pin Peekaboo. Click the toolbar icon, or press **Alt+Shift+K** if Chrome accepted the shortcut (`chrome://extensions/shortcuts`).
 5. Refresh any tab that was already open. The capture hook installs at document start, so it only sees a page that loaded after the extension did. On a tab you cannot refresh, use **Start capturing** in the panel (logs from before that moment are already gone).
 
