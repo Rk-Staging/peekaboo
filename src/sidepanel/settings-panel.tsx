@@ -34,7 +34,14 @@ export function SettingsPanel({ settings, onChange, onClose, onClearCaptured, te
   useEffect(() => {
     chrome.commands
       .getAll()
-      .then((all) => setCommands(all.filter((command) => command.name && command.description)))
+      .then((all) =>
+          // Chrome gives the built-in _execute_action (open the panel) no description, so name it here.
+          setCommands(
+            all
+              .map((command) => (command.name === '_execute_action' ? { ...command, description: 'Open Peekaboo' } : command))
+              .filter((command) => command.name && command.description),
+          ),
+        )
       .catch(() => undefined)
   }, [])
 
