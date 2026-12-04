@@ -6,6 +6,13 @@ const PART_HEIGHT = 8000
 // A last part shorter than this is merged into the one before it (parts stay well under the canvas limit).
 const MIN_LAST_PART = 1000
 
+let permissionNotice: (() => void) | null = null
+
+/** Called when Chrome shows its permission prompt, so the panel can say why the buttons are waiting. */
+export function onPermissionPrompt(callback: (() => void) | null): void {
+  permissionNotice = callback
+}
+
 async function send<T>(tabId: number, message: unknown): Promise<T> {
   return chrome.tabs.sendMessage(tabId, message) as Promise<T>
 }
@@ -27,6 +34,7 @@ async function grab(windowId: number): Promise<string> {
     // Not allowed on this tab yet. Ask once, from the user's click, for the optional permission.
     // The buttons stay off while the prompt is open, so never wait on it for more than 30 s.
     const answer = chrome.permissions.request({ origins: ['<all_urls>'] }).catch(() => false)
+    permissionNotice?.()
     const granted = await Promise.race([answer, wait(30_000).then(() => false)])
     if (granted) return chrome.tabs.captureVisibleTab(windowId, { format: 'png' })
     throw new Error('Peekaboo needs your OK to capture this tab. Press the button again and choose Allow, or click the Peekaboo icon on this tab.')

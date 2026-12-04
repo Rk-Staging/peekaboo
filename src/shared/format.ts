@@ -66,6 +66,39 @@ export function networkOutcome(entry: { status: number; reason?: 'http' | 'error
   return entry.status ? String(entry.status) : entry.reason ? 'no response' : 'failed'
 }
 
+/**
+ * What to suggest as the title and Actual. In order: the first failed network call; else an uncaught error
+ * thrown by a script from the page's own origin; else an unhandled promise rejection. Never a warning or a
+ * console.error a library logged (third-party widgets are noisy). Null means "leave it for the tester".
+ */
+export function defaultProblem(
+  network: { method: string; url: string; status: number; failed: boolean; reason?: 'http' | 'error' | 'abort' | 'timeout' }[],
+  logs: ConsoleEntry[],
+  pageUrl: string,
+): string | null {
+  const failed = network.find((entry) => entry.failed)
+  if (failed) {
+    let where = failed.url
+    try {
+      const url = new URL(failed.url)
+      where = url.origin === new URL(pageUrl).origin ? url.pathname : `${url.host}${url.pathname}`
+    } catch {
+      /* keep the raw URL */
+    }
+    return `${failed.method} ${where} failed (${networkOutcome(failed)})`
+  }
+  let origin = ''
+  try {
+    origin = new URL(pageUrl).origin
+  } catch {
+    origin = ''
+  }
+  const own = logs.find((entry) => entry.uncaught && entry.level === 'error' && !!origin && entry.source === origin && !/^Script error\.?$/.test(entry.message))
+  if (own) return own.message
+  const rejection = logs.find((entry) => entry.uncaught && entry.level === 'rejection')
+  return rejection ? rejection.message : null
+}
+
 export function formatDuration(ms: number): string {
   const total = Math.max(0, Math.floor(ms / 1000))
   const minutes = Math.floor(total / 60)

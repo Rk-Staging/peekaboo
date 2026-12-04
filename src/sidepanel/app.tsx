@@ -4,6 +4,7 @@ import type { BannerRule, ConsoleEntry, EnvironmentInfo, NetworkEntry, ReportInp
 import {
   SEVERITIES,
   clip,
+  defaultProblem,
   environmentDetails,
   errorCount,
   failedCount,
@@ -35,7 +36,7 @@ import {
   type DraftAttachment,
   type ReportRow,
 } from '../lib/db'
-import { captureFullPage, captureVisible } from '../lib/capture'
+import { captureFullPage, captureVisible, onPermissionPrompt } from '../lib/capture'
 import { parseBanners } from '../lib/banner'
 import {
   BANNERS_KEY,
@@ -154,6 +155,7 @@ export function App() {
     listReports().then(setReports).catch(() => undefined)
     // Settings from another Chrome profile win; settings only on this device are pushed once.
     pullFromSync().catch(() => undefined)
+    onPermissionPrompt(() => toast('Chrome is asking for permission to capture this tab. Choose Allow in the prompt.'))
     loadSettings().then(setSettings).catch(() => undefined)
     loadStore().then(setTemplateStore).catch(() => undefined)
     loadLocal<unknown>(BANNERS_KEY, []).then((raw) => setBanners(parseBanners(raw))).catch(() => undefined)
@@ -356,8 +358,9 @@ export function App() {
 
   useEffect(() => {
     if (!snapshot || !hydrated || titleDirty) return
-    const first = firstProblem(snapshot.console)
-    const next = first ? clip(first.message, 90) : `Bug on ${snapshot.title || 'this page'}`
+    const problem = defaultProblem(snapshot.network, snapshot.console, snapshot.url)
+    // Nothing failed: leave the title empty and let the placeholder ask for one.
+    const next = problem ? clip(problem, 90) : ''
     setTitle((current) => (current === next ? current : next))
   }, [snapshot, hydrated, titleDirty])
 
@@ -369,8 +372,8 @@ export function App() {
 
   useEffect(() => {
     if (!snapshot || !hydrated || actualDirty || actual.trim()) return
-    const first = firstProblem(snapshot.console)
-    if (first) setActual(first.message)
+    const problem = defaultProblem(snapshot.network, snapshot.console, snapshot.url)
+    if (problem) setActual(problem)
   }, [snapshot, hydrated, actualDirty, actual])
 
   useEffect(() => {
@@ -1220,6 +1223,7 @@ export function App() {
               <input
                 data-testid="title"
                 className="mt-1 w-full rounded-2xl border border-slate-200 bg-white px-3 py-2 text-sm font-bold normal-case tracking-normal text-slate-800 outline-none focus:border-violet-400"
+                placeholder="Nothing failed yet. Describe the bug in a few words"
                 value={title}
                 onInput={(event) => {
                   setTitleDirty(true)
@@ -1571,15 +1575,30 @@ function InfoCard(props: {
 }
 
 function LogList<T>(props: { testId: string; empty: string; rows: T[]; render: (row: T) => ComponentChildren }) {
+  const [all, setAll] = useState(false)
   if (!props.rows.length) return <p className="py-1 text-xs font-semibold text-slate-400">{props.empty}</p>
+  const limit = 30
+  const shown = all ? props.rows : props.rows.slice(-limit)
   return (
-    <ul data-testid={props.testId} className="max-h-40 space-y-1 overflow-auto">
-      {props.rows.slice(-30).map((row, index) => (
-        <li key={index} className="break-words text-[11px] font-semibold leading-snug text-slate-700">
-          {props.render(row)}
-        </li>
-      ))}
-    </ul>
+    <>
+      {props.rows.length > limit && (
+        <p className="mb-1 flex items-center justify-between gap-2 text-[11px] font-bold text-slate-500" data-testid={`${props.testId}-count`}>
+          <span>
+            {all ? `All ${props.rows.length}` : `Latest ${limit} of ${props.rows.length}`}, all rows are in the export
+          </span>
+          <button type="button" className="text-violet-700 underline" onClick={() => setAll((value) => !value)}>
+            {all ? 'Show latest' : 'Show all'}
+          </button>
+        </p>
+      )}
+      <ul data-testid={props.testId} className={`${all ? 'max-h-96' : 'max-h-40'} space-y-1 overflow-auto`}>
+        {shown.map((row, index) => (
+          <li key={index} className="break-words text-[11px] font-semibold leading-snug text-slate-700">
+            {props.render(row)}
+          </li>
+        ))}
+      </ul>
+    </>
   )
 }
 
@@ -1610,9 +1629,6 @@ function snapshotKey(snapshot: Snapshot): string {
   return [snapshot.url, snapshot.console.length, lastConsole?.at ?? 0, snapshot.network.length, lastNetwork?.at ?? 0, snapshot.steps.length, lastStep?.at ?? 0].join('|')
 }
 
-function firstProblem(entries: ConsoleEntry[]): ConsoleEntry | undefined {
-  return entries.find((entry) => entry.level === 'error' || entry.level === 'rejection')
-}
 
 function networkSummary(entries: NetworkEntry[]): string {
   const failed = entries.filter((entry) => entry.failed)
