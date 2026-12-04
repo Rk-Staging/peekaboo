@@ -17,6 +17,8 @@ export default defineConfig({
     },
   },
   build: {
+    // The offscreen page is not named in the manifest, so it is added as an extra entry.
+    rollupOptions: { input: { offscreen: 'src/offscreen/index.html' } },
     sourcemap: false,
     chunkSizeWarningLimit: 800,
   },

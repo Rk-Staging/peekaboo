@@ -419,6 +419,66 @@ test.describe.serial('Peekaboo panel', () => {
     for (const secret of secrets) expect(content).not.toContain(hex(secret))
   })
 
+  // Playwright cannot press Chrome's global shortcuts, so these call the handler the shortcuts use.
+  // captureVisibleTab is replaced in the worker: the harness never clicks the toolbar icon, so Chrome
+  // would refuse a real capture here. Real capture is a manual check in Chrome.
+  const quick = (name: string, tabId?: number) =>
+    worker.evaluate(
+      ([command, id]) =>
+        (globalThis as unknown as { __peekaboo: { runQuickCommand: (n: string, t?: number) => Promise<{ ok: boolean; error?: string }> } }).__peekaboo.runQuickCommand(
+          command as string,
+          (id as number | null) ?? undefined,
+        ),
+      [name, tabId ?? null],
+    )
+  const demoTabId = () => worker.evaluate(async () => (await chrome.tabs.query({ url: 'http://127.0.0.1:8731/*' }))[0].id as number)
+
+  test('quick screenshot and full page land on the tab draft with the panel closed', async () => {
+    const id = await demoTabId()
+    await worker.evaluate(() => {
+      const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
+      chrome.tabs.captureVisibleTab = (() => Promise.resolve(png)) as unknown as typeof chrome.tabs.captureVisibleTab
+    })
+    await panel.goto('about:blank') // the panel is closed
+    expect(await quick('peekaboo-screenshot', id)).toMatchObject({ ok: true })
+    expect(await quick('peekaboo-fullpage', id)).toMatchObject({ ok: true })
+    const manifest = JSON.parse(fs.readFileSync(path.join(extensionPath, 'manifest.json'), 'utf8')) as { side_panel: { default_path: string } }
+    await panel.goto(`chrome-extension://${extensionId}/${manifest.side_panel.default_path}?tabId=${id}`)
+    await expect(panel.getByTestId('thumbnails').getByRole('button', { name: /Select screenshot/ })).toHaveCount(1)
+    await expect(panel.getByTestId('thumbnails').getByRole('button', { name: /Select full-page/ })).toHaveCount(1)
+    // A second shot while the panel is open appears without a reload.
+    expect(await quick('peekaboo-screenshot', id)).toMatchObject({ ok: true })
+    await expect(panel.getByTestId('thumbnails').getByRole('button', { name: /Select screenshot/ })).toHaveCount(2)
+    await panel.getByTestId('clear-all').click()
+    await panel.getByTestId('clear-all-confirm').click()
+    await expect.poll(() => count('media')).toBe(0)
+  })
+
+  test('quick capture does nothing harmful on a non-web tab and for unknown commands', async () => {
+    await panel.bringToFront()
+    const before = await count('drafts')
+    const none = await quick('peekaboo-screenshot') // the active tab is the panel page, not http(s)
+    expect(none.ok).toBe(false)
+    expect((await quick('not-a-command')).ok).toBe(false)
+    expect(await count('drafts')).toBe(before)
+  })
+
+  test('record command fails politely without activeTab; the offscreen recorder answers', async () => {
+    const id = await demoTabId()
+    const result = await quick('peekaboo-record', id)
+    expect(result.ok).toBe(false)
+    const stored = await worker.evaluate(async () => (await chrome.storage.session.get('peekaboo.quick-error'))['peekaboo.quick-error'])
+    expect(stored).toMatchObject({ tabId: id })
+    await worker.evaluate(() => chrome.storage.session.remove('peekaboo.quick-error'))
+    const reply = await worker.evaluate(async () => {
+      await (globalThis as unknown as { __peekaboo: { ensureOffscreen: () => Promise<void> } }).__peekaboo.ensureOffscreen()
+      const answer = await chrome.runtime.sendMessage({ type: 'peekaboo:offscreen-record-start', streamId: 'not-a-real-stream', tabId: 1, maxMs: 1000, mode: 'max' })
+      await chrome.offscreen.closeDocument()
+      return answer as { ok: boolean }
+    })
+    expect(reply.ok).toBe(false)
+  })
+
   test('keeps long console messages whole', async () => {
     const long = 'L'.repeat(1500)
     await demo.evaluate((message) => console.error(message), long)

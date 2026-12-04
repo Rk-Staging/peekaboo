@@ -21,3 +21,12 @@ test('environment details say when storage is unavailable', () => {
   expect(environmentDetails({ ...base, localStorageKeys: ['a'] }).find((r) => r.label === 'localStorage keys')?.value).toContain('a')
   expect(environmentDetails(null)).toEqual([])
 })
+
+test('command names route to quick actions', async () => {
+  const { commandAction } = await import('../src/lib/commands')
+  expect(commandAction('peekaboo-screenshot')).toBe('screenshot')
+  expect(commandAction('peekaboo-fullpage')).toBe('fullpage')
+  expect(commandAction('peekaboo-record')).toBe('record')
+  expect(commandAction('_execute_action')).toBeNull()
+  expect(commandAction('other')).toBeNull()
+})

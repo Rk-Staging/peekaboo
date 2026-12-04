@@ -1,3 +1,5 @@
+import { ensureOffscreen, onRecordFinished, runQuickCommand } from './quick'
+
 chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => undefined)
 
 chrome.runtime.onInstalled.addListener(() => {
@@ -32,8 +34,19 @@ async function injectCapture(tabId: number): Promise<void> {
   }
 }
 
+chrome.commands.onCommand.addListener((command) => {
+  void runQuickCommand(command)
+})
+
+// Test hook: Playwright cannot press Chrome's global shortcuts, so it calls the same handler here.
+Object.assign(globalThis, { __peekaboo: { runQuickCommand, ensureOffscreen } })
+
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   const msg = message as { type?: string; tabId?: number }
+  if (msg.type === 'peekaboo:record-finished') {
+    void onRecordFinished(message as Parameters<typeof onRecordFinished>[0])
+    return undefined
+  }
   if (msg.type !== 'peekaboo:inject' || typeof msg.tabId !== 'number') return undefined
   injectCapture(msg.tabId)
     .then(() => sendResponse({ ok: true }))

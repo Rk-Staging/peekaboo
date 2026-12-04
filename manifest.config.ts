@@ -3,7 +3,7 @@ import { defineManifest } from '@crxjs/vite-plugin'
 export default defineManifest({
   manifest_version: 3,
   name: 'Peekaboo',
-  version: '1.0.0',
+  version: '2.0.0',
   minimum_chrome_version: '116',
   description:
     'Capture a bug on any page: screenshot, recording, console, network, and a local report. Nothing leaves your device.',
@@ -35,6 +35,7 @@ export default defineManifest({
     'tabCapture',
     'storage',
     'unlimitedStorage',
+    'offscreen',
   ],
   host_permissions: ['http://*/*', 'https://*/*'],
   // Asked only when Chrome refuses a screenshot on a tab where the icon was not clicked.
@@ -59,6 +60,18 @@ export default defineManifest({
         mac: 'Alt+Shift+B',
       },
       description: 'Open Peekaboo',
+    },
+    'peekaboo-screenshot': {
+      suggested_key: { default: 'Alt+Shift+S', mac: 'Alt+Shift+S' },
+      description: 'Screenshot to this tab\'s draft',
+    },
+    'peekaboo-fullpage': {
+      suggested_key: { default: 'Alt+Shift+F', mac: 'Alt+Shift+F' },
+      description: 'Full-page capture to this tab\'s draft',
+    },
+    'peekaboo-record': {
+      suggested_key: { default: 'Alt+Shift+R', mac: 'Alt+Shift+R' },
+      description: 'Start or stop recording this tab',
     },
   },
 })

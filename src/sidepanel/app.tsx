@@ -227,6 +227,43 @@ export function App() {
     }
   }, [tab?.id])
 
+  // Quick capture (keyboard shortcut) saves onto this tab's draft while the panel may be closed or open.
+  useEffect(() => {
+    const tabId = tab?.id
+    if (!tabId || !hydrated) return
+    const merge = async () => {
+      const draft = await getDraft(tabId)
+      if (!draft) return
+      const known = new Set(attachmentsRef.current.map((item) => item.id))
+      const added: PanelAttachment[] = []
+      for (const ref of draft.attachments) {
+        if (known.has(ref.id)) continue
+        const media = await getMedia(ref.id)
+        if (media) added.push({ ...ref, shapes: ref.shapes ?? [], blob: media.blob, url: URL.createObjectURL(media.blob) })
+      }
+      if (!added.length) return
+      setAttachments((current) => [...current, ...added])
+      setSelectedId(added[added.length - 1].id)
+    }
+    // A shortcut that could not finish leaves a note for this tab.
+    chrome.storage.session
+      .get('peekaboo.quick-error')
+      .then((stored) => {
+        const note = stored['peekaboo.quick-error'] as { tabId: number; message: string } | undefined
+        if (note?.tabId === tabId) {
+          toast(note.message)
+          void chrome.storage.session.remove('peekaboo.quick-error')
+        }
+      })
+      .catch(() => undefined)
+    void merge().catch(() => undefined)
+    const onMessage = (message: { type?: string; tabId?: number }) => {
+      if (message?.type === 'peekaboo:draft-updated' && message.tabId === tabId) void merge().catch(() => undefined)
+    }
+    chrome.runtime.onMessage.addListener(onMessage)
+    return () => chrome.runtime.onMessage.removeListener(onMessage)
+  }, [tab?.id, hydrated])
+
   useEffect(() => {
     if (!hydrated || !tab?.id) return
     const nothingToKeep =

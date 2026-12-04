@@ -16,7 +16,7 @@ export type PeekabooMessage =
   // content script -> panel
   | { type: 'peekaboo:updated' }
   // background -> offscreen document
-  | { type: 'peekaboo:offscreen-record-start'; streamId: string; tabId: number; maxMs: number }
+  | { type: 'peekaboo:offscreen-record-start'; streamId: string; tabId: number; maxMs: number; mode: 'max' | 'rolling' }
   | { type: 'peekaboo:offscreen-record-stop' }
   // offscreen document -> background
   | { type: 'peekaboo:record-finished'; tabId: number; mediaId: string | null; error?: string }
