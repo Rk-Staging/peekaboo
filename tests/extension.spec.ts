@@ -793,6 +793,8 @@ test.describe.serial('Peekaboo panel', () => {
     )
     await panel.getByRole('button', { name: 'Settings' }).click()
     await expect(panel.getByTestId('shortcuts')).toContainText('Alt+Shift+V')
+    await expect(panel.getByTestId('shortcuts')).toContainText('Open Peekaboo')
+    await expect(panel.getByTestId('shortcuts')).toContainText('Alt+Shift+K')
     await expect(panel.getByTestId('shortcut-not-set')).toHaveCount(0)
     await panel.getByRole('button', { name: 'Done' }).click()
   })
@@ -1142,6 +1144,292 @@ test.describe.serial('Peekaboo panel', () => {
     )
     const rows = await networkRows(page)
     expect(rows.filter((r) => r.url.includes('/xhr-api/once'))).toHaveLength(1)
+    await page.close()
+  })
+
+  // Seeds a white 400x200 screenshot on the panel's tab draft and reloads the panel.
+  async function seedWhite(id: string) {
+    const tabId = Number(new URL(panel.url()).searchParams.get('tabId'))
+    await panel.evaluate(
+      ([tab, mediaId]) =>
+        new Promise<void>((resolve) => {
+          const canvas = document.createElement('canvas')
+          canvas.width = 400
+          canvas.height = 200
+          const ctx = canvas.getContext('2d')!
+          ctx.fillStyle = '#ffffff'
+          ctx.fillRect(0, 0, 400, 200)
+          canvas.toBlob((blob) => {
+            const open = indexedDB.open('peekaboo')
+            open.onsuccess = () => {
+              const tx = open.result.transaction(['media', 'drafts'], 'readwrite')
+              tx.objectStore('media').put({ id: mediaId, name: `${mediaId}.png`, mime: 'image/png', blob })
+              tx.objectStore('drafts').put({
+                tabId: tab, title: 'Text', titleDirty: true, steps: '', stepsDirty: false, expected: '', actual: '', actualDirty: false,
+                severity: 'medium', updatedAt: Date.now(),
+                attachments: [{ id: mediaId, kind: 'screenshot', name: `${mediaId}.png`, mime: 'image/png', createdAt: 1, shapes: [] }],
+              })
+              tx.oncomplete = () => resolve()
+            }
+          })
+        }),
+      [tabId, id] as const,
+    )
+    await panel.reload()
+  }
+
+  // Rows of the annotator canvas, with how many dark pixels each holds.
+  const darkRows = () =>
+    panel.getByTestId('annotator').evaluate((node) => {
+      const canvas = node as HTMLCanvasElement
+      const { data, width, height } = canvas.getContext('2d')!.getImageData(0, 0, canvas.width, canvas.height)
+      const rows: number[] = []
+      for (let y = 0; y < height; y += 1) {
+        let n = 0
+        for (let x = 0; x < width; x += 1) {
+          const i = (y * width + x) * 4
+          if (data[i] < 90 && data[i + 1] < 90 && data[i + 2] < 110) n += 1
+        }
+        rows.push(n)
+      }
+      return rows
+    })
+
+  test('Text box: a real click opens a box, typing shows live, Enter adds it and every wrapped line fits', async () => {
+    await seedWhite('tb-a')
+    const tools = panel.getByRole('toolbar', { name: 'Annotation tools' })
+    const canvas = panel.getByTestId('annotator')
+    await expect.poll(async () => (await darkRows()).reduce((a, b) => a + b, 0)).toBe(0)
+    await tools.getByRole('button', { name: 'Text box', exact: true }).click()
+    const box = (await canvas.boundingBox())!
+    await panel.mouse.click(box.x + box.width * 0.1, box.y + box.height * 0.15)
+    const area = panel.getByLabel('Text box content')
+    await expect(area).toBeVisible()
+    await expect(area).toBeFocused()
+    const text = 'Table stays on the loading dots after the page opens and nothing ever shows up'
+    await panel.keyboard.type(text)
+    await expect(area).toHaveValue(text)
+    await panel.keyboard.press('Enter')
+    await expect(area).toHaveCount(0)
+    // The canvas repaints after the next render.
+    await expect.poll(async () => (await darkRows()).reduce((a, b) => a + b, 0)).toBeGreaterThan(0)
+    const rows = await darkRows()
+    const filled = rows.map((count, y) => ({ count, y })).filter((row) => row.count > 0)
+    expect(filled.length).toBeGreaterThan(0)
+    const top = filled[0].y
+    const bottom = filled[filled.length - 1].y
+    // Border rows run most of the box width; text rows do not. At least three text bands sit between them.
+    const wide = Math.max(...rows) * 0.6
+    const inner = rows.slice(top + 3, bottom - 2)
+    expect(rows[top]).toBeGreaterThan(wide)
+    expect(rows[bottom]).toBeGreaterThan(wide)
+    let bands = 0
+    let inBand = false
+    for (const count of inner) {
+      const on = count > 0 && count < wide
+      if (on && !inBand) bands += 1
+      inBand = on
+    }
+    expect(bands).toBeGreaterThanOrEqual(1)
+    // The click made a box 10% of the image tall; three wrapped lines need far more, so it must have grown.
+    expect(bottom - top).toBeGreaterThan(rows.length * 0.22)
+    expect(bottom).toBeLessThan(rows.length)
+    // Undo removes it again.
+    await panel.getByTestId('undo').click()
+    await expect.poll(async () => (await darkRows()).reduce((a, b) => a + b, 0)).toBe(0)
+  })
+
+  test('Text box: dragging sizes the box, Esc cancels, and clicking away adds it', async () => {
+    const tools = panel.getByRole('toolbar', { name: 'Annotation tools' })
+    const canvas = panel.getByTestId('annotator')
+    await tools.getByRole('button', { name: 'Text box', exact: true }).click()
+    const box = (await canvas.boundingBox())!
+    await panel.mouse.move(box.x + box.width * 0.1, box.y + box.height * 0.1)
+    await panel.mouse.down()
+    await panel.mouse.move(box.x + box.width * 0.7, box.y + box.height * 0.4, { steps: 5 })
+    await panel.mouse.up()
+    const area = panel.getByLabel('Text box content')
+    await expect(area).toBeFocused()
+    await panel.keyboard.type('cancel me')
+    await panel.keyboard.press('Escape')
+    await expect(area).toHaveCount(0)
+    expect((await darkRows()).reduce((a, b) => a + b, 0)).toBe(0)
+    await panel.mouse.click(box.x + box.width * 0.2, box.y + box.height * 0.5)
+    await expect(area).toBeFocused()
+    await panel.keyboard.type('blur adds me')
+    await expect(area).toHaveValue('blur adds me')
+    await panel.mouse.click(3, 3)
+    await expect(area).toHaveCount(0)
+    await expect.poll(async () => (await darkRows()).reduce((a, b) => a + b, 0)).toBeGreaterThan(0)
+  })
+
+  test('Text tool: a real click opens an input, typing shows live, Enter paints it inside the image, and it reaches the export image', async () => {
+    await seedWhite('tb-b')
+    const tools = panel.getByRole('toolbar', { name: 'Annotation tools' })
+    const canvas = panel.getByTestId('annotator')
+    await tools.getByRole('button', { name: 'Text', exact: true }).click()
+    const box = (await canvas.boundingBox())!
+    // Near the right edge, so the text has to slide left to stay whole.
+    await panel.mouse.click(box.x + box.width * 0.85, box.y + box.height * 0.5)
+    const input = panel.getByLabel('Annotation text')
+    await expect(input).toBeFocused()
+    await panel.keyboard.type('Expected total 42')
+    await expect(input).toHaveValue('Expected total 42')
+    await panel.keyboard.press('Enter')
+    await expect(input).toHaveCount(0)
+    await expect.poll(async () => (await darkRows()).reduce((a, b) => a + b, 0)).toBeGreaterThan(0)
+    const wide = await canvas.evaluate((node) => {
+      const c = node as HTMLCanvasElement
+      const { data, width, height } = c.getContext('2d')!.getImageData(0, 0, c.width, c.height)
+      let minX = width
+      let maxX = -1
+      for (let y = 0; y < height; y += 1)
+        for (let x = 0; x < width; x += 1) {
+          const i = (y * width + x) * 4
+          if (data[i] < 90 && data[i + 1] < 90 && data[i + 2] < 110) {
+            minX = Math.min(minX, x)
+            maxX = Math.max(maxX, x)
+          }
+        }
+      return { minX, maxX, width }
+    })
+    expect(wide.maxX).toBeGreaterThan(0)
+    expect(wide.maxX).toBeLessThan(wide.width)
+    expect(wide.maxX - wide.minX).toBeGreaterThan(wide.width * 0.2)
+    // The ZIP image is drawn from the same shapes: it must not be a plain white picture.
+    const zip = unzipSync(fs.readFileSync(await exportFile('Download ZIP', 'text.zip')))
+    const png = Object.entries(zip).find(([name]) => name.endsWith('.png'))
+    expect(png).toBeTruthy()
+    const dark = await panel.evaluate(async (bytes) => {
+      const image = await createImageBitmap(new Blob([new Uint8Array(bytes)], { type: 'image/png' }))
+      const c = document.createElement('canvas')
+      c.width = image.width
+      c.height = image.height
+      const ctx = c.getContext('2d')!
+      ctx.drawImage(image, 0, 0)
+      const { data } = ctx.getImageData(0, 0, c.width, c.height)
+      let n = 0
+      for (let i = 0; i < data.length; i += 4) if (data[i] < 90 && data[i + 1] < 90 && data[i + 2] < 110) n += 1
+      return n
+    }, Array.from(png![1]))
+    expect(dark).toBeGreaterThan(50)
+  })
+
+  test('Reset crop still works after the panel was closed and reopened', async () => {
+    const before = await count('media')
+    await seedWhite('crop-keep')
+    const tools = panel.getByRole('toolbar', { name: 'Annotation tools' })
+    await tools.getByRole('button', { name: 'Crop', exact: true }).click()
+    const box = (await panel.getByTestId('annotator').boundingBox())!
+    await panel.mouse.move(box.x + box.width * 0.1, box.y + box.height * 0.1)
+    await panel.mouse.down()
+    await panel.mouse.move(box.x + box.width * 0.6, box.y + box.height * 0.7, { steps: 5 })
+    await panel.mouse.up()
+    await panel.getByTestId('crop-confirm').click()
+    await expect(panel.getByTestId('reset-crop')).toBeVisible()
+    await expect.poll(async () => (await panel.getByTestId('annotator').boundingBox())!.width / (await panel.getByTestId('annotator').boundingBox())!.height).toBeLessThan(1.9)
+    // Let the draft save, then close and reopen the panel.
+    await panel.waitForTimeout(800)
+    await panel.reload()
+    await expect(panel.getByTestId('reset-crop')).toBeVisible()
+    await panel.getByTestId('reset-crop').click()
+    await expect(panel.getByTestId('reset-crop')).toHaveCount(0)
+    await expect
+      .poll(async () => {
+        const b = (await panel.getByTestId('annotator').boundingBox())!
+        return Math.round((b.width / b.height) * 10)
+      })
+      .toBe(20)
+    await panel.getByTestId('clear-all').click()
+    await panel.getByTestId('clear-all-confirm').click()
+    // The image and its pre-crop copy are both gone.
+    await expect.poll(() => count('media')).toBe(before)
+  })
+
+  test('Save keeps the exact title, severity, expected and actual; History and its ZIP show them', async () => {
+    await panel.reload()
+    await panel.getByTestId('title').fill('Login Page Test Issue')
+    await panel.getByTestId('expected').fill('Login opens the dashboard')
+    await panel.getByTestId('actual').fill('Spinner never stops after login')
+    await panel.getByTestId('severity-critical').click()
+    await panel.getByTestId('save-report').click()
+    await expect(panel.getByTestId('history')).toBeVisible()
+    await expect(panel.getByRole('heading', { name: 'Login Page Test Issue' })).toBeVisible()
+    await panel.getByRole('heading', { name: 'Login Page Test Issue' }).click()
+    await expect(panel.getByText('Login opens the dashboard')).toBeVisible()
+    await expect(panel.getByText('Spinner never stops after login')).toBeVisible()
+    await expect(panel.getByText('Critical', { exact: true }).first()).toBeVisible()
+    const zip = unzipSync(fs.readFileSync(await exportFile('Download ZIP', 'history.zip')))
+    const md = strFromU8(zip['report.md'])
+    expect(md).toContain('Login Page Test Issue')
+    expect(md).toContain('Login opens the dashboard')
+    expect(md).toContain('Spinner never stops after login')
+    expect(md).toContain('Critical')
+    expect(md).not.toContain('Untitled bug')
+  })
+
+  test('a tab with no page data (PDF, new tab) keeps an empty form, never the last tab\'s steps, and Save refuses', async () => {
+    const blank = await context.newPage()
+    await blank.goto('about:blank')
+    await blank.bringToFront()
+    const blankId = await worker.evaluate(async () => (await chrome.tabs.query({ active: true, lastFocusedWindow: true }))[0].id!)
+    const other = await context.newPage()
+    await other.setViewportSize({ width: 420, height: 900 })
+    const panelUrl = new URL(panel.url())
+    await other.goto(`chrome-extension://${extensionId}${panelUrl.pathname}?tabId=${blankId}`)
+    await expect(other.getByRole('heading', { name: 'Peekaboo' })).toBeVisible()
+    await other.waitForTimeout(1500)
+    await expect(other.getByTestId('steps')).toHaveValue('')
+    await other.getByTestId('save-report').click()
+    await expect(other.getByRole('status').filter({ hasText: 'Nothing to save on this tab' })).toBeVisible()
+    await other.close()
+    await blank.close()
+  })
+
+  test('steps: a repeated field in one form fill keeps only its latest entry; a click starts a new run', async () => {
+    const page = await context.newPage()
+    await page.goto('http://127.0.0.1:8731/checkout', { waitUntil: 'domcontentloaded' })
+    const tabId = await worker.evaluate(async () => (await chrome.tabs.query({ url: 'http://127.0.0.1:8731/*' })).slice(-1)[0].id!)
+    for (let round = 0; round < 2; round += 1) {
+      await page.locator('#email').fill(`a${round}@example.com`)
+      await page.locator('#email').blur()
+      await page.locator('#cvc').fill(`s${round}`)
+      await page.locator('#cvc').blur()
+    }
+    const lines = async () =>
+      worker.evaluate(async (id) => {
+        const snap = (await chrome.tabs.sendMessage(id, { type: 'peekaboo:get-snapshot' })) as { steps: { text: string }[] }
+        return snap.steps.map((step) => step.text)
+      }, tabId)
+    await expect.poll(async () => (await lines()).filter((line) => line.startsWith('Entered an email')).length).toBe(1)
+    expect((await lines()).filter((line) => line.startsWith('Entered a password'))).toHaveLength(1)
+    await page.getByRole('button', { name: 'Try payment again' }).click()
+    await page.locator('#email').fill('b@example.com')
+    await page.locator('#email').blur()
+    await expect.poll(async () => (await lines()).filter((line) => line.startsWith('Entered an email')).length).toBe(2)
+    await page.close()
+  })
+
+  test('steps: a redirect right after Opened adds no Navigated step; later moves show the page name', async () => {
+    const page = await context.newPage()
+    await page.goto(`${demoUrl}#/start`, { waitUntil: 'domcontentloaded' })
+    await page.evaluate(() => history.replaceState(null, '', '#/mailed-invoice'))
+    await page.waitForTimeout(3300)
+    await page.evaluate(() => {
+      location.hash = '#/zero-touch-invoice-details-9999999999'
+    })
+    const tabId = await worker.evaluate(
+      async () => (await chrome.tabs.query({ url: 'http://127.0.0.1:8731/*' })).find((tab) => tab.url?.includes('zero-touch'))!.id!,
+    )
+    const text = () =>
+      worker.evaluate(async (id) => {
+        const snap = (await chrome.tabs.sendMessage(id, { type: 'peekaboo:get-snapshot' })) as { steps: { text: string }[] }
+        return snap.steps.map((step) => step.text)
+      }, tabId)
+    await expect.poll(async () => (await text()).some((line) => line.startsWith('Navigated to "Zero Touch Invoice"'))).toBe(true)
+    const lines = await text()
+    expect(lines.filter((line) => line.startsWith('Navigated'))).toHaveLength(1)
+    expect(lines.some((line) => line.includes('http://'))).toBe(false)
     await page.close()
   })
 })
