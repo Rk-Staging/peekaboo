@@ -134,6 +134,9 @@ export function App() {
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [tool, setTool] = useState<Tool>('arrow')
   const [hydrated, setHydrated] = useState(false)
+  // The form is read-only while this tab's draft loads, or loading it would wipe what was just typed.
+  // shortcut: the short wait before the tab itself is known is not covered; lock that too if it shows up.
+  const formLocked = !!tab?.id && !hydrated
   const [captureState, setCaptureState] = useState<'idle' | 'visible' | 'full'>('idle')
   const [progress, setProgress] = useState('')
   const [recording, setRecording] = useState(false)
@@ -1232,6 +1235,7 @@ export function App() {
               data-testid="steps"
               className="mt-2 min-h-28 w-full rounded-2xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm font-semibold leading-relaxed outline-none focus:border-violet-400"
               value={steps}
+              readOnly={formLocked}
               placeholder={'1. Opened the page\n2. Clicked the control that failed'}
               onInput={(event) => {
                 setStepsDirty(true)
@@ -1245,6 +1249,7 @@ export function App() {
                 className="mt-1 w-full rounded-2xl border border-slate-200 bg-white px-3 py-2 text-sm font-bold normal-case tracking-normal text-slate-800 outline-none focus:border-violet-400"
                 placeholder="Nothing failed yet. Describe the bug in a few words"
                 value={title}
+                readOnly={formLocked}
                 onInput={(event) => {
                   setTitleDirty(true)
                   setTitle(event.currentTarget.value)
@@ -1257,6 +1262,7 @@ export function App() {
                 data-testid="expected"
                 className="mt-1 min-h-16 w-full rounded-2xl border border-slate-200 px-3 py-2 text-sm font-semibold normal-case tracking-normal outline-none focus:border-violet-400"
                 value={expected}
+                readOnly={formLocked}
                 placeholder="What should have happened"
                 onInput={(event) => setExpected(event.currentTarget.value)}
               />
@@ -1267,6 +1273,7 @@ export function App() {
                 data-testid="actual"
                 className="mt-1 min-h-16 w-full rounded-2xl border border-slate-200 px-3 py-2 text-sm font-semibold normal-case tracking-normal outline-none focus:border-violet-400"
                 value={actual}
+                readOnly={formLocked}
                 placeholder="What happened instead"
                 onInput={(event) => {
                   setActualDirty(true)
@@ -1286,6 +1293,7 @@ export function App() {
                   role="radio"
                   aria-checked={severity === level}
                   data-testid={`severity-${level}`}
+                  disabled={formLocked}
                   className={`rounded-full border px-1 py-1.5 text-[11px] font-extrabold ${severity === level ? SEVERITY_CLASS[level].on : SEVERITY_CLASS[level].off}`}
                   onClick={() => setSeverity(level)}
                 >
