@@ -90,37 +90,36 @@ function slicePositions(metrics: PageMetrics): number[] {
 async function stitch(slices: { y: number; dataUrl: string }[], metrics: PageMetrics): Promise<Blob[]> {
   const images = await Promise.all(slices.map((slice) => load(slice.dataUrl)))
   const first = images[0]
-  const scale = first.naturalHeight / Math.max(1, metrics.viewportHeight)
+  const scale = first.height / Math.max(1, metrics.viewportHeight)
   const total = Math.max(1, Math.round(metrics.scrollHeight * scale))
   const blobs: Blob[] = []
   for (let top = 0; top < total; ) {
     let height = Math.min(PART_HEIGHT, total - top)
     if (total - top - height < MIN_LAST_PART) height = total - top
     const next = top + height
-    const canvas = document.createElement('canvas')
-    canvas.width = first.naturalWidth
-    canvas.height = height
+    // OffscreenCanvas works in a page and in the service worker alike (quick capture).
+    const canvas = new OffscreenCanvas(first.width, height)
     const ctx = canvas.getContext('2d')
     if (!ctx) throw new Error('Could not stitch the full-page screenshot')
     images.forEach((image, index) => {
       const y = Math.round(slices[index].y * scale) - top
-      if (y >= height || y + image.naturalHeight <= 0) return
+      if (y >= height || y + image.height <= 0) return
       ctx.drawImage(image, 0, y)
     })
-    const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png'))
-    if (!blob) throw new Error('Could not export the full-page screenshot')
-    blobs.push(blob)
+    blobs.push(await canvas.convertToBlob({ type: 'image/png' }))
     top = next
   }
+  images.forEach((image) => image.close())
   return blobs
 }
-function load(src: string): Promise<HTMLImageElement> {
-  return new Promise((resolve, reject) => {
-    const image = new Image()
-    image.onload = () => resolve(image)
-    image.onerror = () => reject(new Error('Could not read a screenshot slice'))
-    image.src = src
-  })
+
+function load(src: string): Promise<ImageBitmap> {
+  return fetch(src)
+    .then((response) => response.blob())
+    .then((blob) => createImageBitmap(blob))
+    .catch(() => {
+      throw new Error('Could not read a screenshot slice')
+    })
 }
 
 async function focusTab(tab: chrome.tabs.Tab): Promise<void> {
@@ -137,5 +136,5 @@ async function focusTab(tab: chrome.tabs.Tab): Promise<void> {
 }
 
 function wait(ms: number): Promise<void> {
-  return new Promise((resolve) => window.setTimeout(resolve, ms))
+  return new Promise((resolve) => setTimeout(resolve, ms))
 }

@@ -1,7 +1,20 @@
 import type { AttachmentKind, EnvironmentInfo, NetworkEntry, ConsoleEntry, Severity, Shape } from '../shared/types'
 
 const DB_NAME = 'peekaboo'
-const DB_VERSION = 1
+// v2 adds the `outbox` store. The upgrade only creates what is missing, so v1 reports, media and drafts stay as they are.
+const DB_VERSION = 2
+
+/** A report waiting to be sent to a tracker. Holds no token. Used from milestone 2.2. */
+export type OutboxRow = {
+  id: string
+  createdAt: number
+  provider: string
+  connectionId: string
+  reportId: string
+  attempt: number
+  nextAttemptAt: number
+  lastError?: string
+}
 
 export type MediaRow = {
   id: string
@@ -31,6 +44,8 @@ export type DraftRow = {
   severity: Severity
   attachments: DraftAttachment[]
   updatedAt: number
+  templateId?: string
+  customFields?: Record<string, string>
 }
 
 export type ReportAttachment = {
@@ -53,6 +68,8 @@ export type ReportRow = {
   console: ConsoleEntry[]
   network: NetworkEntry[]
   attachments: ReportAttachment[]
+  templateId?: string
+  customFields?: Record<string, string>
 }
 
 function requestToPromise<T>(request: IDBRequest<T>): Promise<T> {
@@ -81,8 +98,18 @@ function openDatabase(): Promise<IDBDatabase> {
         if (!db.objectStoreNames.contains('reports')) db.createObjectStore('reports', { keyPath: 'id' })
         if (!db.objectStoreNames.contains('media')) db.createObjectStore('media', { keyPath: 'id' })
         if (!db.objectStoreNames.contains('drafts')) db.createObjectStore('drafts', { keyPath: 'tabId' })
+        if (!db.objectStoreNames.contains('outbox')) db.createObjectStore('outbox', { keyPath: 'id' })
       }
-      request.onsuccess = () => resolve(request.result)
+      request.onsuccess = () => {
+        const db = request.result
+        // Let a newer version upgrade: close when another page asks to.
+        db.onversionchange = () => {
+          db.close()
+          databasePromise = null
+        }
+        resolve(db)
+      }
+      request.onblocked = () => undefined
       request.onerror = () => {
         databasePromise = null
         reject(request.error)
@@ -92,7 +119,7 @@ function openDatabase(): Promise<IDBDatabase> {
   return databasePromise
 }
 
-async function store(name: 'reports' | 'media' | 'drafts', mode: IDBTransactionMode) {
+async function store(name: 'reports' | 'media' | 'drafts' | 'outbox', mode: IDBTransactionMode) {
   const db = await openDatabase()
   const transaction = db.transaction(name, mode)
   return { transaction, objectStore: transaction.objectStore(name) }
@@ -182,4 +209,24 @@ export async function pruneOldDrafts(maxAgeMs = 14 * 24 * 60 * 60 * 1000): Promi
 
 export async function deleteAllReports(): Promise<void> {
   for (const report of await listReports()) await deleteReport(report.id)
+}
+
+/** Adds an already-stored media item to a tab's draft (creates the draft if there is none). Used by quick capture. */
+export async function addAttachmentToDraft(tabId: number, attachment: DraftAttachment): Promise<void> {
+  const draft = (await getDraft(tabId)) ?? {
+    tabId,
+    title: '',
+    titleDirty: false,
+    steps: '',
+    stepsDirty: false,
+    expected: '',
+    actual: '',
+    actualDirty: false,
+    severity: 'medium' as Severity,
+    attachments: [],
+    updatedAt: Date.now(),
+  }
+  draft.attachments = [...draft.attachments, attachment]
+  draft.updatedAt = Date.now()
+  await saveDraft(draft)
 }
