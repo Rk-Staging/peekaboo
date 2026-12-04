@@ -39,7 +39,19 @@ export default defineManifest({
   ],
   host_permissions: ['http://*/*', 'https://*/*'],
   // Asked only when Chrome refuses a screenshot on a tab where the icon was not clicked.
-  optional_host_permissions: ['<all_urls>'],
+  // Tracker APIs, asked for only when the user connects that tracker (Settings, Connections).
+  // A self-hosted Jira or custom Azure DevOps origin is requested at runtime for the exact origin typed.
+  optional_host_permissions: [
+    '<all_urls>',
+    'https://api.github.com/*',
+    'https://uploads.github.com/*',
+    'https://*.atlassian.net/*',
+    'https://api.trello.com/*',
+    'https://dev.azure.com/*',
+    'https://*.visualstudio.com/*',
+    'https://api.linear.app/*',
+    'https://uploads.linear.app/*',
+  ],
   content_scripts: [
     {
       matches: ['http://*/*', 'https://*/*'],
