@@ -13,7 +13,7 @@ It is a local-first alternative to paid bug-reporting extensions.
 - Browser, OS, viewport, zoom, locale, color scheme, and URL details, plus the **names** (never values) of cookies, localStorage and sessionStorage keys
 - Report templates: custom fields (text, select, number, URL, date; required or optional), your own Markdown layout with `{{placeholders}}`, a template per URL pattern, import and export as JSON. Templates only substitute text, they never run code.
 - Environment banners: a colored ribbon (for example red Production, amber Staging) on pages that match your URL patterns. The label goes into the report. The ribbon stays visible in screenshots on purpose.
-- Export HTML: one self-contained file with screenshots inlined, no external assets, opens offline in any browser.
+- Export HTML: one self-contained file that opens offline, with screenshots and recordings up to 8 MiB each inlined. Use Download ZIP for larger recordings and separate JSON logs.
 - Optional "last seconds" buffer (off by default): one click fills the steps and narrows the console and network lists to the last 15, 30 or 60 seconds. Steps and logs only, not video.
 - Settings sync: templates, banner rules and settings follow you across your Chrome profiles through Chrome sync (can be turned off). Reports, screenshots, recordings and tokens are never synced.
 - Annotation: pen, arrow, box, blur, solid redact, numbered markers, text and text boxes, crop, undo and redo
